@@ -41,7 +41,17 @@ class LocalWebServer(
             val uri = routePath(session)
             if (uri == "/style.css") return cssResponse()
             if (uri == "/app.js") return newFixedLengthResponse(Response.Status.OK, "application/javascript; charset=utf-8", WEB_JS)
-            if (uri.startsWith("/s/")) return serveTempLink(uri.removePrefix("/s/"), session.method == Method.GET)
+            // Temporary link: chặn hoàn toàn khi Receive Only (không lộ dữ liệu qua /s/).
+            if (uri.startsWith("/s/")) {
+                if (receiveOnly) {
+                    return newFixedLengthResponse(
+                        Response.Status.FORBIDDEN,
+                        MIME_PLAINTEXT,
+                        "Chế độ chỉ nhận tệp: không cho phép tải qua liên kết tạm"
+                    )
+                }
+                return serveTempLink(uri.removePrefix("/s/"), session.method == Method.GET)
+            }
             if (!authorized(session)) {
                 return if (session.method == Method.POST && uri == "/login") handleLogin(session)
                 else loginPage()
@@ -71,14 +81,18 @@ class LocalWebServer(
     /** Link tạm không cần đăng nhập: mã trong link là thứ xác thực. */
     private fun serveTempLink(token: String, consume: Boolean): Response {
         val link = tempLinks[token]
+            ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Liên kết không tồn tại hoặc đã hết hạn")
         val now = System.currentTimeMillis()
-        if (link == null || link.expiresAt < now || link.usesLeft <= 0 || !link.file.isFile) {
-            tempLinks.remove(token)
-            return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Liên kết không tồn tại hoặc đã hết hạn")
-        }
-        if (consume) {
-            link.usesLeft--
-            if (link.usesLeft <= 0) tempLinks.remove(token)
+        // Đồng bộ để one-time link không bị race khi nhiều request đồng thời.
+        synchronized(link) {
+            if (link.expiresAt < now || link.usesLeft <= 0 || !link.file.isFile) {
+                tempLinks.remove(token)
+                return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Liên kết không tồn tại hoặc đã hết hạn")
+            }
+            if (consume) {
+                link.usesLeft--
+                if (link.usesLeft <= 0) tempLinks.remove(token)
+            }
         }
         val fis = FileInputStream(link.file)
         val res = newFixedLengthResponse(Response.Status.OK, guessMime(link.file), fis, link.file.length())
@@ -123,8 +137,27 @@ class LocalWebServer(
 
     private fun authorized(session: IHTTPSession): Boolean {
         if (sharePassword.isBlank()) return true
-        val cookie = session.headers["cookie"].orEmpty()
-        return cookie.contains("lfm=${token()}")
+        val expected = token()
+        if (expected.isEmpty()) return true
+        val cookieHeader = session.headers["cookie"].orEmpty()
+        return cookieValue(cookieHeader, "lfm") == expected
+    }
+
+    /**
+     * Phân tích header Cookie thành từng cặp name=value; chỉ lấy value của [name] khớp chính xác.
+     * Không dùng contains() để tránh cookie giả mạo kiểu "xlfm=token" hoặc "lfm=tokenX".
+     */
+    private fun cookieValue(header: String, name: String): String? {
+        if (header.isBlank()) return null
+        for (part in header.split(';')) {
+            val piece = part.trim()
+            if (piece.isEmpty()) continue
+            val eq = piece.indexOf('=')
+            if (eq <= 0) continue
+            val key = piece.substring(0, eq).trim()
+            if (key == name) return piece.substring(eq + 1).trim()
+        }
+        return null
     }
 
     private fun loginPage(): Response {
@@ -198,40 +231,51 @@ class LocalWebServer(
         if (!destDir.exists()) destDir.mkdirs()
         if (!destDir.isDirectory) return htmlRedirect("/", "Thư mục đích không hợp lệ.")
 
-        // NanoHTTPD có thể trả nhiều key "file" / "file1"... hoặc một path; xử lý tất cả key chứa "file".
-        val uploaded = mutableListOf<String>()
-        val fileEntries = files.entries.filter { (k, v) ->
-            k.equals("file", ignoreCase = true) || k.startsWith("file", ignoreCase = true)
-        }.ifEmpty {
-            files.entries.filter { it.value.isNotBlank() && File(it.value).exists() }
-        }
+        // NanoHTTPD map field→tempPath. Client gửi file / file_0 / file_1… để tránh trùng key.
+        // Fallback: mọi entry có path temp tồn tại (trừ field form không phải file).
+        val skipKeys = setOf("dir", "password", "p", "name", "q", "paths")
+        val fileEntries = files.entries
+            .filter { (k, v) ->
+                v.isNotBlank() && File(v).isFile &&
+                    (k.equals("file", true) || k.startsWith("file_", true) || k.startsWith("file", true) ||
+                        k !in skipKeys)
+            }
+            .distinctBy { it.value } // cùng temp path chỉ xử lý một lần
 
         if (fileEntries.isEmpty()) {
             return htmlRedirect(browseLink(relDir), "Không nhận được tệp tải lên.")
         }
 
+        val uploaded = mutableListOf<String>()
+        val failed = mutableListOf<String>()
         for ((key, tmpPath) in fileEntries) {
-            if (tmpPath.isBlank()) continue
             val tmp = File(tmpPath)
-            if (!tmp.exists()) continue
-            // Tên gốc: NanoHTTPD thường để tên thật trong parms["file"] hoặc key tương ứng.
-            val rawName = params[key] ?: params["file"] ?: tmp.name
+            if (!tmp.isFile) continue
+            // NanoHTTPD đặt tên gốc vào parms[key] với multipart file field.
+            val rawName = params[key]?.takeIf { it.isNotBlank() }
+                ?: params["file"]?.takeIf { it.isNotBlank() }
+                ?: tmp.name
             val originalName = sanitizeFileName(rawName)
             val target = uniqueFile(File(destDir, originalName))
             try {
                 FileInputStream(tmp).use { input -> FileOutputStream(target).use { input.copyTo(it) } }
                 uploaded.add(target.name)
             } catch (_: Exception) {
-                // Bỏ qua tệp lỗi, tiếp tục các tệp khác.
+                failed.add(originalName)
             } finally {
                 tmp.delete()
             }
         }
 
         if (uploaded.isEmpty()) {
-            return htmlRedirect(browseLink(relDir), "Không nhận được tệp tải lên.")
+            val detail = if (failed.isNotEmpty()) " (${failed.size} lỗi)" else ""
+            return htmlRedirect(browseLink(relDir), "Không nhận được tệp tải lên.$detail")
         }
-        val msg = if (uploaded.size == 1) "Đã tải lên: ${uploaded[0]}" else "Đã tải lên ${uploaded.size} tệp"
+        val msg = buildString {
+            if (uploaded.size == 1) append("Đã tải lên: ${uploaded[0]}")
+            else append("Đã tải lên ${uploaded.size} tệp: ${uploaded.joinToString(", ")}")
+            if (failed.isNotEmpty()) append(" · Thất bại: ${failed.joinToString(", ")}")
+        }
         onEvent(msg)
         return htmlRedirect(browseLink(relDir), msg)
     }
@@ -748,6 +792,13 @@ private const val WEB_JS = """
     var fill = document.getElementById("progF");
     var sp = document.getElementById("progS");
     var t0 = Date.now();
+    // NanoHTTPD HashMap chỉ giữ 1 value/key: gửi file_0, file_1… để nhận đủ mọi tệp.
+    var fd = new FormData();
+    var dirInput = f.querySelector('input[name=dir]');
+    if (dirInput) fd.append("dir", dirInput.value || "");
+    for (var i = 0; i < input.files.length; i++) {
+      fd.append("file_" + i, input.files[i], input.files[i].name);
+    }
     var xhr = new XMLHttpRequest();
     xhr.open("POST", f.action || location.href, true);
     xhr.upload.onprogress = function (ev) {
@@ -762,7 +813,7 @@ private const val WEB_JS = """
       document.getElementById("progT").textContent = "Tải lên thất bại. Kiểm tra mạng rồi thử lại.";
       fill.style.background = "#d64545";
     };
-    xhr.send(new FormData(f));
+    xhr.send(fd);
   });
   document.addEventListener("dragover", function (e) {
     var d = document.getElementById("drop");

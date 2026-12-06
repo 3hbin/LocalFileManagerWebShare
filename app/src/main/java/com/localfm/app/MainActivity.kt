@@ -373,7 +373,12 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
 
     LaunchedEffect(currentDir, showHidden, refreshTick) {
         loading = true
-        val listed = withContext(Dispatchers.IO) { listDirDetailed(currentDir, showHidden, context) }
+        // refreshTick > 0 lần đầu vẫn force=false nhờ stamp; khi user bấm refresh (tick++) force=true
+        val force = refreshTick > 0
+        val listed = withContext(Dispatchers.IO) {
+            if (force) DirListCache.invalidate(currentDir.absolutePath)
+            listDirDetailed(currentDir, showHidden, context, force = force)
+        }
         entries = listed.files
         accessDenied = listed.denied
         ServerBridge.server?.shareRoot = currentDir
@@ -388,8 +393,13 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
             deepResults = null
             return@LaunchedEffect
         }
-        delay(280)
-        deepResults = withContext(Dispatchers.IO) { searchRecursive(currentDir, query) }
+        // Debounce; coroutine bị huỷ khi query đổi → không ghi đè kết quả mới bằng kết quả cũ.
+        delay(if (PowerMode.active) 400 else 280)
+        val q = query
+        val results = withContext(Dispatchers.IO) {
+            searchRecursive(currentDir, q, limit = PowerMode.searchLimit())
+        }
+        deepResults = results
     }
     val visibleFiles = remember(entries, query, sortMode, shortcut, deepResults, recursive, fileFilter) {
         val base = when (shortcut) {
@@ -930,9 +940,28 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
                         else showNfc = true
                         showMore = false
                     }
-                    MoreItem(Icons.Outlined.Settings, if (PowerMode.manual) "Tắt chế độ tiết kiệm" else "Bật chế độ tiết kiệm") {
-                        PowerMode.setManual(context, !PowerMode.manual)
-                        toast(context, if (PowerMode.manual) "Đã bật tiết kiệm: không tạo thumbnail" else "Đã tắt chế độ tiết kiệm")
+                    MoreItem(
+                        Icons.Outlined.Settings,
+                        when (PowerMode.preference) {
+                            PerfPref.LOW -> "Hiệu năng: Tiết kiệm → Đầy đủ"
+                            PerfPref.FULL -> "Hiệu năng: Đầy đủ → Tự động"
+                            PerfPref.AUTO -> "Hiệu năng: Tự động → Tiết kiệm"
+                        }
+                    ) {
+                        val next = when (PowerMode.preference) {
+                            PerfPref.AUTO -> PerfPref.LOW
+                            PerfPref.LOW -> PerfPref.FULL
+                            PerfPref.FULL -> PerfPref.AUTO
+                        }
+                        PowerMode.setPreference(context, next)
+                        toast(
+                            context,
+                            when (next) {
+                                PerfPref.LOW -> "Tiết kiệm: tắt thumbnail, hạn chế quét"
+                                PerfPref.FULL -> "Đầy đủ: bật thumbnail và metadata"
+                                PerfPref.AUTO -> "Tự động theo RAM/CPU máy"
+                            }
+                        )
                         showMore = false
                     }
                     MoreItem(Icons.Outlined.SystemUpdate, if (UpdatePrefs.enabled) "Tắt tự kiểm tra cập nhật" else "Bật tự kiểm tra cập nhật") {
@@ -1636,10 +1665,15 @@ private fun FileRow(
         val pkg = packageIdOfDir(file)
         val apkLike = file.extension.lowercase() in setOf("apk", "xapk", "apks")
         val lastMod = file.lastModified()
-        val thumbState by produceState<android.graphics.Bitmap?>(null, file.absolutePath, lastMod, downloading, pkg) {
+        val lowEnd = PowerMode.active
+        // Low-end: không giải mã thumbnail — chỉ icon tĩnh, giảm CPU/RAM khi cuộn.
+        val thumbState by produceState<android.graphics.Bitmap?>(null, file.absolutePath, lastMod, downloading, pkg, lowEnd) {
+            if (lowEnd || downloading) {
+                value = null
+                return@produceState
+            }
             value = withContext(Dispatchers.IO) {
                 when {
-                    downloading -> null
                     pkg != null -> ThumbCache.appPkg(ctx, pkg)
                     isImage(file) -> ThumbCache.image(file)
                     file.extension.lowercase() in setOf("mp4", "mkv", "webm", "3gp") -> ThumbCache.video(file)
@@ -1650,10 +1684,12 @@ private fun FileRow(
             }
         }
         val thumb = thumbState
-        val pkgLabel by produceState<String?>(null, pkg) {
-            value = pkg?.let { withContext(Dispatchers.IO) { ThumbCache.appLabel(ctx, it) } }
+        val pkgLabel by produceState<String?>(null, pkg, lowEnd) {
+            val id = pkg
+            value = if (lowEnd || id == null) null
+            else withContext(Dispatchers.IO) { ThumbCache.appLabel(ctx, id) }
         }
-        val subtitle by produceState("", file.absolutePath, lastMod, downloading) {
+        val subtitle by produceState("", file.absolutePath, lastMod, downloading, lowEnd) {
             value = withContext(Dispatchers.IO) { subtitleFor(file) }
         }
         when {
@@ -2193,6 +2229,26 @@ private fun SettingsDialog(
                         ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(FmSettings.PRIVACY_URL)))
                     } catch (_: Exception) {}
                 }) { Text(if (en) "Open Privacy Policy page" else "Mở trang Chính sách (nếu đã đăng GitHub)") }
+                Text(if (en) "Performance" else "Hiệu năng", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    if (en) "Auto uses RAM, CPU cores and system battery saver. Low-end skips thumbnails."
+                    else "Tự động dựa trên RAM, số lõi CPU và tiết kiệm pin hệ thống. Tiết kiệm: tắt thumbnail.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(PerfPref.AUTO, PerfPref.LOW, PerfPref.FULL).forEach { pref ->
+                        val selected = PowerMode.preference == pref
+                        val label = when (pref) {
+                            PerfPref.AUTO -> if (en) "Auto" else "Tự động"
+                            PerfPref.LOW -> if (en) "Low" else "Tiết kiệm"
+                            PerfPref.FULL -> if (en) "Full" else "Đầy đủ"
+                        }
+                        TextButton(onClick = { PowerMode.setPreference(ctx, pref) }) {
+                            Text(if (selected) "● $label" else label)
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(if (en) "Hide sizes on Web Share" else "Ẩn dung lượng trên Web Share", modifier = Modifier.weight(1f))
                     Switch(checked = hideSizes, onCheckedChange = onHideSizes)
@@ -2382,9 +2438,11 @@ private fun subtitleFor(file: File): String {
 private fun subtitleForInner(file: File): String {
     val time = DATE_FMT.format(Date(file.lastModified()))
     if (file.isDirectory) {
-        return if (PowerMode.active) "Thư mục  ·  $time" else "${file.listFiles()?.size ?: 0} mục  ·  $time"
+        // Low-end / power: không gọi listFiles() cho mỗi hàng — rất tốn trên thư mục lớn.
+        if (PowerMode.skipDirChildCount()) return "Thư mục  ·  $time"
+        return "${file.listFiles()?.size ?: 0} mục  ·  $time"
     }
-    if (file.extension.lowercase() in AUDIO_EXT) {
+    if (!PowerMode.active && file.extension.lowercase() in AUDIO_EXT) {
         val meta = ThumbCache.audioMeta(file)
         val artist = meta[0]
         val title = meta[1]
@@ -2438,7 +2496,49 @@ fun isAndroidRestrictedPath(path: String): Boolean {
 
 data class DirListing(val files: List<File>, val denied: Boolean)
 
-private fun listDirDetailed(dir: File, showHidden: Boolean = false, ctx: Context? = null): DirListing {
+/**
+ * Cache ngắn danh sách thư mục theo path + showHidden + mtime thư mục.
+ * Tránh listFiles() lặp khi Compose recompose / refreshTick không đổi nội dung.
+ */
+private object DirListCache {
+    private data class Hit(val stamp: Long, val listing: DirListing)
+    private val map = object : LinkedHashMap<String, Hit>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Hit>?) = size > 24
+    }
+
+    @Synchronized
+    fun get(key: String, stamp: Long): DirListing? =
+        map[key]?.takeIf { it.stamp == stamp }?.listing
+
+    @Synchronized
+    fun put(key: String, stamp: Long, listing: DirListing) {
+        map[key] = Hit(stamp, listing)
+    }
+
+    @Synchronized
+    fun invalidate(pathPrefix: String? = null) {
+        if (pathPrefix.isNullOrBlank()) map.clear()
+        else map.keys.removeAll { it.startsWith(pathPrefix) }
+    }
+}
+
+private fun listDirDetailed(
+    dir: File,
+    showHidden: Boolean = false,
+    ctx: Context? = null,
+    force: Boolean = false
+): DirListing {
+    val stamp = try { dir.lastModified() } catch (_: Exception) { 0L }
+    val cacheKey = dir.absolutePath + "|" + showHidden
+    if (!force) {
+        DirListCache.get(cacheKey, stamp)?.let { return it }
+    }
+    val listed = listDirDetailedUncached(dir, showHidden, ctx)
+    DirListCache.put(cacheKey, stamp, listed)
+    return listed
+}
+
+private fun listDirDetailedUncached(dir: File, showHidden: Boolean = false, ctx: Context? = null): DirListing {
     if (ctx != null && RootAccess.shouldListAsRoot(ctx, dir)) {
         val files = RootAccess.list(dir, showHidden)
         if (files.isNotEmpty()) return DirListing(files, false)
@@ -2625,17 +2725,29 @@ private fun markFirstLaunchDone(context: Context) {
 }
 
 
-private fun searchRecursive(root: File, q: String, limit: Int = 300): List<File> {
+private fun searchRecursive(
+    root: File,
+    q: String,
+    limit: Int = PowerMode.searchLimit(),
+    maxDepth: Int = if (PowerMode.active) 6 else 12
+): List<File> {
+    val needle = q.trim()
+    if (needle.isEmpty()) return emptyList()
     val out = mutableListOf<File>()
-    fun walk(dir: File) {
-        if (out.size >= limit || !dir.isDirectory) return
-        dir.listFiles().orEmpty().forEach { f ->
+    fun walk(dir: File, depth: Int) {
+        if (out.size >= limit || !dir.isDirectory || depth > maxDepth) return
+        val children = try {
+            dir.listFiles()
+        } catch (_: Exception) {
+            null
+        } ?: return
+        for (f in children) {
             if (out.size >= limit) return
-            if (f.name.contains(q, ignoreCase = true)) out.add(f)
-            if (f.isDirectory && !f.name.startsWith(".")) walk(f)
+            if (f.name.contains(needle, ignoreCase = true)) out.add(f)
+            if (f.isDirectory && !f.name.startsWith(".")) walk(f, depth + 1)
         }
     }
-    walk(root)
+    walk(root, 0)
     return out
 }
 

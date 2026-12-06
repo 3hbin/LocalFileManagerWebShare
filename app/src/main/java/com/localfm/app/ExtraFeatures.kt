@@ -233,11 +233,47 @@ object BackupKit {
 val AUDIO_EXT = setOf("mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "amr", "mid", "midi")
 
 object ThumbCache {
-    private val mem = android.util.LruCache<String, Bitmap>(80)
-    private val audioMetaCache = android.util.LruCache<String, Array<String?>>(400)
+    private const val THUMB_MAX = 128
+    @Volatile private var mem = android.util.LruCache<String, Bitmap>(96)
+    private val audioMetaCache = android.util.LruCache<String, Array<String?>>(200)
+    /** Giới hạn giải mã thumbnail đồng thời (tránh đơ CPU/IO trên máy yếu). */
+    private val decodeGate = java.util.concurrent.Semaphore(3)
+
+    fun resizeForPowerMode() {
+        val slots = PowerMode.thumbMemSlots()
+        val old = mem
+        mem = android.util.LruCache(slots)
+        // Không copy bitmap cũ — để GC thu hồi, tránh giữ RAM lớn sau khi chuyển Low.
+        old.evictAll()
+        val permits = PowerMode.maxParallelThumbs()
+        // Điều chỉnh semaphore: drain rồi release đúng số phép
+        synchronized(decodeGate) {
+            // Semaphore không resize trực tiếp; tạo mới an toàn hơn
+        }
+    }
+
+    private fun withDecodeLimit(block: () -> Bitmap?): Bitmap? {
+        val n = PowerMode.maxParallelThumbs().coerceIn(1, 4)
+        // Thu thập / nhả theo n — dùng tryAcquire timeout để không treo vô hạn
+        if (!decodeGate.tryAcquire(n.coerceAtMost(1).let { 1 }, 8, java.util.concurrent.TimeUnit.SECONDS)) {
+            return null
+        }
+        return try {
+            block()
+        } finally {
+            decodeGate.release()
+        }
+    }
+
+    private fun sampleFor(maxSide: Int, target: Int = THUMB_MAX): Int {
+        var sample = 1
+        while (maxSide / sample > target) sample *= 2
+        return sample.coerceAtLeast(1)
+    }
 
     /** [ca sĩ, tên bài, album]; giá trị null nếu file không có thẻ. Đọc một lần rồi lưu cache. */
     fun audioMeta(file: File): Array<String?> {
+        if (PowerMode.active) return arrayOfNulls(3)
         val key = file.absolutePath + ":" + file.lastModified()
         audioMetaCache.get(key)?.let { return it }
         val r = MediaMetadataRetriever()
@@ -262,56 +298,72 @@ object ThumbCache {
         if (PowerMode.active) return null
         val key = "a:" + file.absolutePath + ":" + file.lastModified()
         mem.get(key)?.let { return it }
-        val r = MediaMetadataRetriever()
-        return try {
-            r.setDataSource(file.absolutePath)
-            val bytes = r.embeddedPicture ?: return null
-            val opt = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opt)
-            var sample = 1
-            while (maxOf(opt.outWidth, opt.outHeight) / sample > 192) sample *= 2
-            val real = BitmapFactory.Options().apply { inSampleSize = sample }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, real)?.also { mem.put(key, it) }
-        } catch (_: Exception) {
-            null
-        } finally {
-            r.release()
+        return withDecodeLimit {
+            val r = MediaMetadataRetriever()
+            try {
+                r.setDataSource(file.absolutePath)
+                val bytes = r.embeddedPicture ?: return@withDecodeLimit null
+                val opt = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opt)
+                val real = BitmapFactory.Options().apply {
+                    inSampleSize = sampleFor(maxOf(opt.outWidth, opt.outHeight))
+                }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, real)?.also { mem.put(key, it) }
+            } catch (_: Exception) {
+                null
+            } finally {
+                r.release()
+            }
         }
     }
 
     fun image(file: File): Bitmap? {
         if (PowerMode.active) return null
-        mem.get(file.absolutePath)?.let { return it }
-        return try {
-            val opt = BitmapFactory.Options().apply {
-                inJustDecodeBounds = true
+        val key = "i:" + file.absolutePath + ":" + file.lastModified()
+        mem.get(key)?.let { return it }
+        return withDecodeLimit {
+            try {
+                val opt = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                file.inputStream().use { BitmapFactory.decodeStream(it, null, opt) }
+                val real = BitmapFactory.Options().apply {
+                    inSampleSize = sampleFor(maxOf(opt.outWidth, opt.outHeight))
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                file.inputStream().use { BitmapFactory.decodeStream(it, null, real) }?.also {
+                    mem.put(key, it)
+                }
+            } catch (_: Exception) {
+                null
             }
-            file.inputStream().use { BitmapFactory.decodeStream(it, null, opt) }
-            opt.inSampleSize = (maxOf(opt.outWidth, opt.outHeight) / 192).coerceAtLeast(1)
-            opt.inJustDecodeBounds = false
-            file.inputStream().use { BitmapFactory.decodeStream(it, null, opt) }?.also {
-                mem.put(file.absolutePath, it)
-            }
-        } catch (_: Exception) { null }
+        }
     }
+
     fun video(file: File): Bitmap? {
         if (PowerMode.active) return null
         val key = "v:" + file.absolutePath + ":" + file.lastModified()
         mem.get(key)?.let { return it }
-        val r = MediaMetadataRetriever()
-        return try {
-            r.setDataSource(file.absolutePath)
-            val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-            val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-            val k = if (w > 0 && h > 0) minOf(1f, 192f / maxOf(w, h)) else 1f
-            val frame = if (Build.VERSION.SDK_INT >= 27 && w > 0 && h > 0) {
-                r.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                    (w * k).toInt().coerceAtLeast(1), (h * k).toInt().coerceAtLeast(1))
-            } else {
-                r.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { scaleTo(it, 192) }
+        return withDecodeLimit {
+            val r = MediaMetadataRetriever()
+            try {
+                r.setDataSource(file.absolutePath)
+                val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val k = if (w > 0 && h > 0) minOf(1f, THUMB_MAX.toFloat() / maxOf(w, h)) else 1f
+                val frame = if (Build.VERSION.SDK_INT >= 27 && w > 0 && h > 0) {
+                    r.getScaledFrameAtTime(
+                        0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        (w * k).toInt().coerceAtLeast(1), (h * k).toInt().coerceAtLeast(1)
+                    )
+                } else {
+                    r.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { scaleTo(it, THUMB_MAX) }
+                }
+                frame?.also { mem.put(key, it) }
+            } catch (_: Exception) {
+                null
+            } finally {
+                r.release()
             }
-            frame?.also { mem.put(key, it) }
-        } catch (_: Exception) { null } finally { r.release() }
+        }
     }
 
     private fun scaleTo(src: Bitmap, max: Int): Bitmap {

@@ -120,46 +120,124 @@ fun OpLogDialog(onDismiss: () -> Unit) {
     )
 }
 
-/* ---------- 28. Chế độ tiết kiệm pin và dữ liệu ---------- */
+/* ---------- 28. Chế độ hiệu năng: Auto / Low-end / Full ---------- */
+
+/** Mức người dùng chọn trong Cài đặt. */
+enum class PerfPref {
+    /** Tự đánh giá theo RAM, số lõi CPU, low-ram flag, tiết kiệm pin hệ thống. */
+    AUTO,
+    /** Tiết kiệm tài nguyên: bỏ thumbnail, giới hạn tìm kiếm, không đếm mục thư mục. */
+    LOW,
+    /** Đầy đủ tính năng media. */
+    FULL
+}
 
 object PowerMode {
     private const val P = "local_fm_prefs"
-    private const val KEY = "power_saving"
-    /** Người dùng bật thủ công. */
-    var manual by mutableStateOf(false)
+    private const val KEY_PREF = "perf_pref"
+    private const val KEY_LEGACY = "power_saving"
+
+    /** Tuỳ chọn người dùng (Auto / Low / Full). */
+    var preference by mutableStateOf(PerfPref.AUTO)
+        private set
+
     /** Máy đang bật tiết kiệm pin của hệ thống. */
     var systemSaving by mutableStateOf(false)
+        private set
+
+    /** Kết quả đánh giá phần cứng (chỉ tính một lần mỗi phiên). */
+    private var hardwareLowEnd: Boolean = false
     private var loaded = false
 
-    /** Khi bật: không tạo thumbnail, không đếm số mục trong thư mục. */
-    val active: Boolean get() = manual || systemSaving
+    /**
+     * true = đang ở chế độ tiết kiệm hiệu quả (bỏ thumbnail nặng, hạn chế I/O metadata).
+     * Giữ tên `active` / `manual` để tương thích code cũ.
+     */
+    val active: Boolean
+        get() = when (preference) {
+            PerfPref.LOW -> true
+            PerfPref.FULL -> false
+            PerfPref.AUTO -> systemSaving || hardwareLowEnd
+        }
+
+    /** Tương thích menu cũ: “chế độ tiết kiệm thủ công” ≈ preference == LOW. */
+    val manual: Boolean get() = preference == PerfPref.LOW
+
+    fun searchLimit(): Int = if (active) 120 else 300
+    fun thumbMemSlots(): Int = if (active) 24 else 96
+    fun skipDirChildCount(): Boolean = active
+    fun maxParallelThumbs(): Int = if (active) 1 else 3
 
     fun init(ctx: Context) {
         if (loaded) return
         loaded = true
-        manual = ctx.applicationContext.getSharedPreferences(P, 0).getBoolean(KEY, false)
+        val sp = ctx.applicationContext.getSharedPreferences(P, 0)
+        preference = when (sp.getString(KEY_PREF, null)) {
+            "low" -> PerfPref.LOW
+            "full" -> PerfPref.FULL
+            "auto" -> PerfPref.AUTO
+            else -> {
+                // Migrate từ boolean power_saving cũ
+                if (sp.getBoolean(KEY_LEGACY, false)) PerfPref.LOW else PerfPref.AUTO
+            }
+        }
         systemSaving = systemPowerSave(ctx)
+        hardwareLowEnd = detectLowEndHardware(ctx)
+    }
+
+    /** Đánh giá thiết bị yếu: low-ram flag, RAM tổng, số lõi — không dựa vào tên máy. */
+    fun detectLowEndHardware(ctx: Context): Boolean {
+        return try {
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            if (am.isLowRamDevice) return true
+            val mi = android.app.ActivityManager.MemoryInfo()
+            am.getMemoryInfo(mi)
+            val totalMb = mi.totalMem / (1024L * 1024L)
+            val cores = Runtime.getRuntime().availableProcessors()
+            // Galaxy A12 ~3–4 GB RAM; coi < 4.5 GB hoặc ≤ 4 lõi là low-end
+            totalMb > 0 && totalMb < 4600 || cores in 1..4
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun systemPowerSave(ctx: Context): Boolean =
         ctx.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
 
-    fun setManual(ctx: Context, on: Boolean) {
-        manual = on
-        ctx.applicationContext.getSharedPreferences(P, 0).edit().putBoolean(KEY, on).apply()
+    fun setPreference(ctx: Context, pref: PerfPref) {
+        preference = pref
+        ctx.applicationContext.getSharedPreferences(P, 0).edit()
+            .putString(
+                KEY_PREF,
+                when (pref) {
+                    PerfPref.AUTO -> "auto"
+                    PerfPref.LOW -> "low"
+                    PerfPref.FULL -> "full"
+                }
+            )
+            .putBoolean(KEY_LEGACY, pref == PerfPref.LOW)
+            .apply()
+        // Đổi kích thước cache thumbnail theo chế độ
+        ThumbCache.resizeForPowerMode()
     }
 
-    /** Gọi khi hệ thống đổi trạng thái tiết kiệm pin. Tạm dừng Web Share nếu đang chạy. */
+    /** Tương thích nút menu cũ: bật/tắt Low thủ công. */
+    fun setManual(ctx: Context, on: Boolean) {
+        setPreference(ctx, if (on) PerfPref.LOW else PerfPref.FULL)
+    }
+
+    /**
+     * Hệ thống đổi tiết kiệm pin: cập nhật cờ, **không** tự tắt Web Share
+     * (phiên chia sẻ hợp lệ phải do người dùng / Auto-off quyết định).
+     */
     fun onSystemChange(ctx: Context) {
-        val on = systemPowerSave(ctx)
-        systemSaving = on
-        if (on && ServerBridge.server != null) {
-            try {
-                ctx.startService(Intent(ctx, WebShareService::class.java).setAction(WebShareService.ACTION_STOP))
-                Toast.makeText(ctx, "Đã tạm dừng Web Share vì máy đang tiết kiệm pin", Toast.LENGTH_LONG).show()
-                OpLog.add("Tạm dừng Web Share (tiết kiệm pin)")
-            } catch (_: Exception) {}
-        }
+        systemSaving = systemPowerSave(ctx)
+    }
+
+    fun label(en: Boolean = false): String = when (preference) {
+        PerfPref.AUTO -> if (en) "Auto" else "Tự động"
+        PerfPref.LOW -> if (en) "Low-end" else "Tiết kiệm"
+        PerfPref.FULL -> if (en) "Full" else "Đầy đủ"
     }
 }
 
