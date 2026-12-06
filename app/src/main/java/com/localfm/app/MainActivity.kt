@@ -72,6 +72,8 @@ import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.Checkbox
@@ -219,6 +221,8 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
     var serverRunning by remember { mutableStateOf(ServerBridge.server?.isAlive == true) }
     var localIp by remember { mutableStateOf(NetworkUtils.getLocalWifiIpv4(context)) }
     var showGuide by remember { mutableStateOf(!isFirstLaunchDone(context)) }
+    var showComputerMcp by remember { mutableStateOf(false) }
+    var showVirtualTermux by remember { mutableStateOf(false) }
 
     // Trạng thái các dialog thao tác tệp — gọn như dialog sửa báo thức
     var pendingDelete by remember { mutableStateOf<File?>(null) }
@@ -823,6 +827,8 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
                         currentDir = storageRoot; showMore = false
                     }
                     MoreItem(Icons.Outlined.Settings, tr("Cài đặt", "Settings")) { showSettings = true; showMore = false }
+                    MoreItem(Icons.Outlined.Computer, "Computer MCP") { showComputerMcp = true; showMore = false }
+                    MoreItem(Icons.Outlined.Code, "Virtual Termux") { showVirtualTermux = true; showMore = false }
                     MoreItem(Icons.Outlined.Info, tr("Chính sách quyền riêng tư", "Privacy Policy")) {
                         showPrivacy = true; showMore = false
                     }
@@ -1292,6 +1298,12 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
 
     if (showPrivacy) {
         PrivacyPolicyDialog(en = lang == "en", onDismiss = { showPrivacy = false })
+    }
+    if (showVirtualTermux) {
+        com.localfm.app.vtermux.VirtualTermuxHub(onDismiss = { showVirtualTermux = false })
+    }
+    if (showComputerMcp) {
+        com.localfm.app.mcp.ComputerMcpHub(onDismiss = { showComputerMcp = false })
     }
     if (showSettings) {
         SettingsDialog(
