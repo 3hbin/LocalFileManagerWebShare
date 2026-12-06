@@ -6,16 +6,33 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import java.io.File
 
 class WebShareService : Service() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** Runnable duy nhất cho Auto-off — huỷ trước khi lên lịch lại, huỷ khi dừng dịch vụ. */
+    private val autoOffRunnable = Runnable {
+        try {
+            startService(Intent(this, WebShareService::class.java).setAction(ACTION_STOP))
+        } catch (_: Exception) {
+            // Service có thể đã dừng; bỏ qua.
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            cancelAutoOff()
             stopServer()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -24,8 +41,24 @@ class WebShareService : Service() {
         val rootPath = intent?.getStringExtra(EXTRA_ROOT) ?: return START_NOT_STICKY
         val port = intent.getIntExtra(EXTRA_PORT, FmSettings.port(this))
         ensureChannel()
-        startForeground(NOTIF, notification("Đang chia sẻ cổng $port"))
+
+        // Bắt buộc gọi startForeground trong thời gian cho phép sau startForegroundService.
+        val notif = notification("Đang chia sẻ cổng $port")
+        if (Build.VERSION.SDK_INT >= 29) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIF,
+                notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            startForeground(NOTIF, notif)
+        }
+
+        // Dừng phiên cũ (và huỷ Auto-off cũ) trước khi khởi động phiên mới.
+        cancelAutoOff()
         stopServer()
+
         return try {
             val server = LocalWebServer(port, File(rootPath)).apply {
                 sharePassword = FmSettings.webPassword(this@WebShareService)
@@ -38,27 +71,50 @@ class WebShareService : Service() {
             ServerBridge.server = server
             ServerBridge.port = port
             LanDiscovery.startAnnounce(port)
+
             val mins = FmSettings.autoOffMin(this)
             if (mins > 0) {
-                android.os.Handler(mainLooper).postDelayed({
-                    startService(Intent(this, WebShareService::class.java).setAction(ACTION_STOP))
-                }, mins * 60_000L)
+                // Chỉ một callback duy nhất; callback cũ đã bị huỷ ở trên.
+                mainHandler.postDelayed(autoOffRunnable, mins * 60_000L)
             }
             START_STICKY
         } catch (_: Exception) {
+            cancelAutoOff()
+            stopServer()
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             START_NOT_STICKY
         }
     }
 
+    /**
+     * Android 15+ (API 35): hệ thống có thể gọi onTimeout khi loại dataSync hết thời gian
+     * cho phép (thường ~6 giờ). Phải dừng foreground service đúng cách, giải phóng tài nguyên.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        notifyEvent("Web Share đã tắt: hệ thống hết thời gian cho phép dịch vụ nền (dataSync).")
+        cancelAutoOff()
+        stopServer()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     override fun onDestroy() {
+        cancelAutoOff()
         stopServer()
         super.onDestroy()
     }
 
+    private fun cancelAutoOff() {
+        mainHandler.removeCallbacks(autoOffRunnable)
+    }
+
     private fun stopServer() {
         LanDiscovery.stopAnnounce()
-        try { ServerBridge.server?.stop() } catch (_: Exception) {}
+        try {
+            ServerBridge.server?.stop()
+        } catch (_: Exception) {
+        }
         ServerBridge.server = null
     }
 
@@ -79,7 +135,7 @@ class WebShareService : Service() {
         ShareLog.add(this, text)
         try {
             val nm = getSystemService(NotificationManager::class.java)
-            if (android.os.Build.VERSION.SDK_INT >= 26) {
+            if (Build.VERSION.SDK_INT >= 26) {
                 nm.createNotificationChannel(
                     NotificationChannel(eventChannel, "Sự kiện Web Share", NotificationManager.IMPORTANCE_DEFAULT)
                 )
@@ -91,7 +147,8 @@ class WebShareService : Service() {
                 .setAutoCancel(true)
                 .build()
             nm.notify(eventSeq++, n)
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     private fun notification(text: String) = NotificationCompat.Builder(this, CH)
@@ -120,12 +177,14 @@ class WebShareService : Service() {
         const val EXTRA_PORT = "port"
         private const val CH = "web_share"
         private const val NOTIF = 4201
+
         fun start(ctx: Context, root: File, port: Int) {
             val i = Intent(ctx, WebShareService::class.java)
                 .putExtra(EXTRA_ROOT, root.absolutePath)
                 .putExtra(EXTRA_PORT, port)
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
         }
+
         fun stop(ctx: Context) {
             ctx.startService(Intent(ctx, WebShareService::class.java).setAction(ACTION_STOP))
         }

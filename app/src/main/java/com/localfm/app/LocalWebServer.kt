@@ -152,6 +152,14 @@ class LocalWebServer(
     private fun handleGet(session: IHTTPSession): Response {
         val uri = routePath(session)
         val params = session.parms ?: emptyMap()
+        // Chế độ chỉ nhận: cho phép trang upload và API list tối thiểu; chặn tải xuống / nén / tìm kiếm.
+        if (receiveOnly) {
+            return when {
+                uri == "/" || uri == "/browse" || uri.startsWith("/browse") -> serveListing(params["p"].orEmpty())
+                uri == "/api/list" -> serveApiList(params["p"].orEmpty())
+                else -> newFixedLengthResponse(Response.Status.FORBIDDEN, MIME_PLAINTEXT, "Chế độ chỉ nhận tệp")
+            }
+        }
         return when {
             uri == "/" || uri == "/browse" || uri.startsWith("/browse") -> serveListing(params["p"].orEmpty())
             uri == "/download" -> serveDownload(params["p"].orEmpty())
@@ -167,6 +175,13 @@ class LocalWebServer(
         val files = HashMap<String, String>()
         session.parseBody(files)
         val params = session.parms ?: emptyMap()
+        // receiveOnly: chỉ cho phép tải lên, chặn đổi tên / xoá / tạo thư mục / nén chọn.
+        if (receiveOnly && uri != "/upload") {
+            return when {
+                uri.startsWith("/api/") -> jsonErr(Response.Status.FORBIDDEN, "receive_only")
+                else -> htmlRedirect("/", "Chế độ chỉ nhận tệp: không cho phép thao tác này.")
+            }
+        }
         return when (uri) {
             "/upload" -> handleUpload(files, params)
             "/zip-selected" -> handleZipSelected(params)
@@ -182,16 +197,43 @@ class LocalWebServer(
         val destDir = resolveSafe(relDir) ?: shareRoot
         if (!destDir.exists()) destDir.mkdirs()
         if (!destDir.isDirectory) return htmlRedirect("/", "Thư mục đích không hợp lệ.")
-        val tmpPath = files["file"]
-        val originalName = sanitizeFileName(params["file"] ?: "upload.bin")
-        if (tmpPath.isNullOrBlank()) return htmlRedirect(browseLink(relDir), "Không nhận được tệp tải lên.")
-        val tmp = File(tmpPath)
-        if (!tmp.exists()) return htmlRedirect(browseLink(relDir), "Tệp tạm không tồn tại.")
-        val target = uniqueFile(File(destDir, originalName))
-        FileInputStream(tmp).use { input -> FileOutputStream(target).use { input.copyTo(it) } }
-        tmp.delete()
-        onEvent("Đã nhận tệp: ${target.name}")
-        return htmlRedirect(browseLink(relDir), "Đã tải lên: ${target.name}")
+
+        // NanoHTTPD có thể trả nhiều key "file" / "file1"... hoặc một path; xử lý tất cả key chứa "file".
+        val uploaded = mutableListOf<String>()
+        val fileEntries = files.entries.filter { (k, v) ->
+            k.equals("file", ignoreCase = true) || k.startsWith("file", ignoreCase = true)
+        }.ifEmpty {
+            files.entries.filter { it.value.isNotBlank() && File(it.value).exists() }
+        }
+
+        if (fileEntries.isEmpty()) {
+            return htmlRedirect(browseLink(relDir), "Không nhận được tệp tải lên.")
+        }
+
+        for ((key, tmpPath) in fileEntries) {
+            if (tmpPath.isBlank()) continue
+            val tmp = File(tmpPath)
+            if (!tmp.exists()) continue
+            // Tên gốc: NanoHTTPD thường để tên thật trong parms["file"] hoặc key tương ứng.
+            val rawName = params[key] ?: params["file"] ?: tmp.name
+            val originalName = sanitizeFileName(rawName)
+            val target = uniqueFile(File(destDir, originalName))
+            try {
+                FileInputStream(tmp).use { input -> FileOutputStream(target).use { input.copyTo(it) } }
+                uploaded.add(target.name)
+            } catch (_: Exception) {
+                // Bỏ qua tệp lỗi, tiếp tục các tệp khác.
+            } finally {
+                tmp.delete()
+            }
+        }
+
+        if (uploaded.isEmpty()) {
+            return htmlRedirect(browseLink(relDir), "Không nhận được tệp tải lên.")
+        }
+        val msg = if (uploaded.size == 1) "Đã tải lên: ${uploaded[0]}" else "Đã tải lên ${uploaded.size} tệp"
+        onEvent(msg)
+        return htmlRedirect(browseLink(relDir), msg)
     }
 
     private fun handleZipSelected(params: Map<String, String>): Response {
@@ -251,6 +293,10 @@ class LocalWebServer(
             append("""<body><div class="wrap">""")
             append("""<header><div class="brand">Quản lý tệp</div>""")
             append("""<div class="sub">Đang chia sẻ: ${escape(current.absolutePath)}</div></header>""")
+            if (sharePassword.isBlank()) {
+                append("""<div class="card" style="border-color:#e6a817;background:rgba(230,168,23,.08)">""")
+                append("""<p style="margin:0;color:#a67c00;font-size:13px"><strong>Cảnh báo:</strong> Web Share đang mở không mật khẩu. Ai cùng mạng Wi‑Fi cũng có thể xem, tải và thay đổi tệp trong thư mục này. Nên đặt mật khẩu trong cài đặt ứng dụng.</p></div>""")
+            }
             append("""<nav class="crumb">""")
             append("""<a href="/">Gốc</a>""")
             if (relCurrent.isNotBlank()) {
@@ -438,9 +484,18 @@ d.addEventListener('drop',e=>{if(e.dataTransfer.files.length){f.files=e.dataTran
         } catch (_: Exception) {
             rel
         }.trim().trimStart('/')
-        if (decoded.contains("..")) return null
-        val rootCanon = shareRoot.canonicalFile
-        val target = if (decoded.isBlank()) rootCanon else File(rootCanon, decoded).canonicalFile
+        // Chặn path traversal theo từng thành phần (không chặn tên hợp lệ chứa "..").
+        if (decoded.split('/', '\\').any { it == ".." || it == "." }) return null
+        val rootCanon = try {
+            shareRoot.canonicalFile
+        } catch (_: Exception) {
+            return null
+        }
+        val target = try {
+            if (decoded.isBlank()) rootCanon else File(rootCanon, decoded).canonicalFile
+        } catch (_: Exception) {
+            return null
+        }
         if (!isInsideRoot(target, rootCanon)) return null
         return target
     }
@@ -494,10 +549,23 @@ d.addEventListener('drop',e=>{if(e.dataTransfer.files.length){f.files=e.dataTran
         }
     }
 
+    /**
+     * Làm sạch tên tệp tải lên: bỏ path, ký tự điều khiển và separator.
+     * Giữ Unicode (tiếng Việt, CJK, …) và hầu hết ký tự hợp lệ trên file system.
+     */
     private fun sanitizeFileName(raw: String): String {
-        val base = raw.substringAfterLast('/').substringAfterLast('\\')
-        val cleaned = base.replace(Regex("[^A-Za-z0-9._\\- ()\\[\\]]"), "_")
-        return cleaned.ifBlank { "upload.bin" }
+        val base = raw.substringAfterLast('/').substringAfterLast('\\').trim()
+        val cleaned = buildString(base.length) {
+            for (ch in base) {
+                when {
+                    ch.code < 32 || ch.code == 127 -> append('_') // control
+                    ch == '/' || ch == '\\' || ch == '\u0000' -> append('_')
+                    ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|' -> append('_')
+                    else -> append(ch)
+                }
+            }
+        }.trim().trimStart('.')
+        return cleaned.take(200).ifBlank { "upload.bin" }
     }
 
     private fun guessMime(file: File): String {
