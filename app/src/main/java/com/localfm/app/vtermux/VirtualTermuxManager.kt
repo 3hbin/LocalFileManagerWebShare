@@ -33,25 +33,11 @@ object VirtualTermuxManager {
      * Uses PRoot + Alpine rootfs when both are available; otherwise Android sh.
      */
     fun shellArgv(ctx: Context): List<String> {
-        val proot = File(binDir(ctx), "proot")
-        val rootfs = prootRootfs(ctx)
-        if (proot.isFile && proot.canExecute() && RootfsBootstrap.rootfsReady(ctx)) {
-            File(rootDir(ctx), "tmp").mkdirs()
-            try { AlpineExec.ensureDns(ctx) } catch (_: Exception) {}
-            return listOf(
-                proot.absolutePath,
-                "--link2symlink",
-                "-0",
-                "-r", rootfs.absolutePath,
-                "-b", "/dev",
-                "-b", "/proc",
-                "-b", "/sys",
-                "-b", File(rootDir(ctx), "tmp").absolutePath + ":/tmp",
-                "-w", "/root",
-                "/bin/sh", "-l"
-            )
-        }
-        return listOf(resolveShell())
+        return ProotLaunchConfig.forInteractiveShell(ctx).argv
+    }
+
+    fun interactiveLaunch(ctx: Context): ProotLaunchConfig.Launch {
+        return ProotLaunchConfig.forInteractiveShell(ctx)
     }
 
     fun resolveShell(): String {
@@ -116,12 +102,13 @@ object VirtualTermuxManager {
     suspend fun createSession(ctx: Context, title: String? = null): TerminalSession = mutex.withLock {
         if (sessions.size >= 6) error("Too many sessions (max 6)")
         val home = homeDir(ctx)
+        val launch = ProotLaunchConfig.forInteractiveShell(ctx)
         val session = TerminalSession(
-            title = title ?: "term-${sessions.size + 1}",
+            title = title ?: ((if (launch.isAlpine) "alpine" else "android") + "-${sessions.size + 1}"),
             home = home,
             cwd = home,
-            env = baseEnv(ctx),
-            command = shellArgv(ctx),
+            env = launch.env,
+            command = launch.argv,
             scope = scope
         )
         session.start()

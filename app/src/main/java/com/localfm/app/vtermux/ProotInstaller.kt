@@ -87,10 +87,20 @@ object ProotInstaller {
             }
             if (!proot.isFile) error("proot binary missing after extract")
             proot.setExecutable(true, false)
-            // loaders
             File(bin, "loader").listFiles()?.forEach { it.setExecutable(true, false) }
             File(VirtualTermuxManager.rootDir(ctx), "tmp").mkdirs()
-            onProgress(RootfsBootstrap.Progress("done", 1, 1, "proot installed: ${proot.absolutePath}"))
+            onProgress(RootfsBootstrap.Progress("Verifying", 0, 1, "proot --version"))
+            val ver = try {
+                val proc = ProcessBuilder(proot.absolutePath, "--version").redirectErrorStream(true).start()
+                val o = proc.inputStream.bufferedReader().readText().trim()
+                val c = proc.waitFor()
+                if (c != 0 && o.isBlank()) error("proot --version failed code=$c")
+                o.ifBlank { "proot (no version text, exit=$c)" }
+            } catch (e: Exception) {
+                proot.delete()
+                error("proot binary not runnable: ${e.message}")
+            }
+            onProgress(RootfsBootstrap.Progress("Installed", 1, 1, "proot OK: $ver"))
             proot
         }
     }

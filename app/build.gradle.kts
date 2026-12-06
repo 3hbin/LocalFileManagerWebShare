@@ -12,8 +12,8 @@ android {
         applicationId = "com.localfm.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 76
-        versionName = "1.15.2"
+        versionCode = 77
+        versionName = "1.15.3"
     }
 
     signingConfigs {

@@ -52,6 +52,7 @@ fun VirtualTermuxHub(onDismiss: () -> Unit) {
     var envText by remember { mutableStateOf("") }
     var allowExec by remember { mutableStateOf(TermuxMcpBridge.perm().execute) }
     var allowCmd by remember { mutableStateOf(TermuxMcpBridge.allowlist().joinToString(",")) }
+    var confirmApk by remember { mutableStateOf<String?>(null) }
 
     fun refreshSessions() {
         sessions = VirtualTermuxManager.sessions()
@@ -187,24 +188,32 @@ fun VirtualTermuxHub(onDismiss: () -> Unit) {
                         var prog by remember { mutableStateOf(RootfsBootstrap.Progress("idle")) }
                         TextButton(onClick = {
                             scope.launch {
-                                try {
-                                    RootfsBootstrap.downloadAndInstall(ctx) { prog = it }
-                                    status = "Rootfs OK"
+                                status = "Downloading…"
+                                val r = RootfsBootstrap.downloadAndInstall(ctx) { prog = it }
+                                r.onSuccess {
+                                    status = "Installed: rootfs ${it.absolutePath}"
                                     toast("Rootfs installed")
-                                } catch (e: Exception) {
-                                    status = e.message ?: "fail"
+                                }.onFailure { e ->
+                                    status = "Failed: ${e.message}"
                                     toast(status)
                                 }
                             }
                         }, enabled = spec != null) { Text("Tải Alpine + verify SHA-256") }
                         TextButton(onClick = {
                             scope.launch {
-                                try {
-                                    ProotInstaller.install(ctx) { prog = it }
-                                    status = "PRoot OK ${ProotInstaller.versionOrNull(ctx)}"
-                                    toast(status)
-                                } catch (e: Exception) {
-                                    status = e.message ?: "proot fail"
+                                status = "Downloading PRoot…"
+                                val r = ProotInstaller.install(ctx) { prog = it }
+                                r.onSuccess {
+                                    val ver = ProotInstaller.versionOrNull(ctx)
+                                    if (ver.isNullOrBlank()) {
+                                        status = "Failed: proot installed but --version empty"
+                                        toast(status)
+                                    } else {
+                                        status = "Installed: $ver"
+                                        toast(status)
+                                    }
+                                }.onFailure { e ->
+                                    status = "Failed: ${e.message}"
                                     toast(status)
                                 }
                             }
@@ -219,28 +228,25 @@ fun VirtualTermuxHub(onDismiss: () -> Unit) {
                             scope.launch {
                                 try {
                                     val (c, o) = AlpineExec.run(ctx, listOf("/sbin/apk", "update"), 180_000)
-                                    status = "apk update exit=$c
-${o.take(1500)}"
+                                    status = "apk update exit=$c\n" + o.take(1500)
                                 } catch (e: Exception) { status = e.message ?: "err" }
                             }
                         }) { Text("apk update (cần mạng)") }
                         var pkg by remember { mutableStateOf("python3") }
                         OutlinedTextField(pkg, { pkg = it }, label = { Text("Gói Alpine") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         TextButton(onClick = {
-                            scope.launch {
-                                try {
-                                    val (c, o) = AlpineExec.run(ctx, listOf("/sbin/apk", "add", pkg.trim()), 300_000)
-                                    status = "apk add $pkg exit=$c
-${o.take(1500)}"
-                                } catch (e: Exception) { status = e.message ?: "err" }
+                            val name = pkg.trim()
+                            if (!name.matches(Regex("^[a-zA-Z0-9._+-]+$"))) {
+                                toast("Tên gói không hợp lệ")
+                            } else {
+                                confirmApk = name
                             }
-                        }) { Text("apk add (xác nhận bằng cách bấm)") }
+                        }) { Text("apk add (cần xác nhận)") }
                         TextButton(onClick = {
                             scope.launch {
                                 try {
                                     val (c, o) = AlpineExec.run(ctx, listOf("/usr/bin/python3", "--version"), 60_000)
-                                    status = "python3 --version exit=$c
-$o"
+                                    status = "python3 --version exit=$c\n" + o
                                 } catch (e: Exception) { status = e.message ?: "err" }
                             }
                         }) { Text("python3 --version") }
@@ -341,4 +347,30 @@ $o"
             }) { Text("Đóng") }
         }
     )
+
+    val apkName = confirmApk
+    if (apkName != null) {
+        AlertDialog(
+            onDismissRequest = { confirmApk = null },
+            title = { Text("Xác nhận apk add") },
+            text = { Text("Cài gói Alpine: $apkName ?\n(argv: /sbin/apk add $apkName — không shell)") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmApk = null
+                    scope.launch {
+                        try {
+                            val argv = listOf("/sbin/apk", "add", apkName)
+                            val (c, o) = AlpineExec.run(ctx, argv, 300_000)
+                            status = "apk add exit=$c\n${o.take(1500)}"
+                        } catch (e: Exception) {
+                            status = "Failed: ${e.message}"
+                        }
+                    }
+                }) { Text("Cài") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmApk = null }) { Text("Hủy") }
+            }
+        )
+    }
 }
