@@ -936,7 +936,7 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
                         showTemplates = true; showMore = false
                     }
                     MoreItem(Icons.Outlined.Android, "Trình cài APK / XAPK") { showInstaller = true; showMore = false }
-                    MoreItem(Icons.Outlined.Build, "APK Toolkit") {
+                    MoreItem(Icons.Outlined.Android, "APK Toolkit (phân tích)") {
                         val apk = selected.map { File(it) }.firstOrNull { it.isFile && it.extension.lowercase() == "apk" }
                         if (apk == null) toast(context, "Chọn một file .apk")
                         else { apkToolkitFile = apk; showApkToolkit = true }
@@ -956,26 +956,13 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
                     }
                     MoreItem(
                         Icons.Outlined.Settings,
-                        when (PowerMode.preference) {
-                            PerfPref.LOW -> "Hiệu năng: Tiết kiệm → Đầy đủ"
-                            PerfPref.FULL -> "Hiệu năng: Đầy đủ → Tự động"
-                            PerfPref.AUTO -> "Hiệu năng: Tự động → Tiết kiệm"
-                        }
+                        "Hiệu năng: ${PowerMode.preference.titleVi} (${PowerMode.preference.id}/10)"
                     ) {
-                        val next = when (PowerMode.preference) {
-                            PerfPref.AUTO -> PerfPref.LOW
-                            PerfPref.LOW -> PerfPref.FULL
-                            PerfPref.FULL -> PerfPref.AUTO
-                        }
+                        val levels = PerfLevel.entries
+                        val idx = levels.indexOf(PowerMode.preference).coerceAtLeast(0)
+                        val next = levels[(idx + 1) % levels.size]
                         PowerMode.setPreference(context, next)
-                        toast(
-                            context,
-                            when (next) {
-                                PerfPref.LOW -> "Tiết kiệm: tắt thumbnail, hạn chế quét"
-                                PerfPref.FULL -> "Đầy đủ: bật thumbnail và metadata"
-                                PerfPref.AUTO -> "Tự động theo RAM/CPU máy"
-                            }
-                        )
+                        toast(context, "${next.titleVi}: ${next.descVi}")
                         showMore = false
                     }
                     MoreItem(Icons.Outlined.SystemUpdate, if (UpdatePrefs.enabled) "Tắt tự kiểm tra cập nhật" else "Bật tự kiểm tra cập nhật") {
@@ -2262,17 +2249,24 @@ private fun SettingsDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(PerfPref.AUTO, PerfPref.LOW, PerfPref.FULL).forEach { pref ->
-                        val selected = PowerMode.preference == pref
-                        val label = when (pref) {
-                            PerfPref.AUTO -> if (en) "Auto" else "Tự động"
-                            PerfPref.LOW -> if (en) "Low" else "Tiết kiệm"
-                            PerfPref.FULL -> if (en) "Full" else "Đầy đủ"
+                Text(
+                    PowerMode.preference.let { p -> "${p.id}. ${if (en) p.titleEn else p.titleVi} — ${p.descVi}" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    PerfLevel.entries.chunked(5).forEach { rowLevels ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            rowLevels.forEach { pref ->
+                                val selected = PowerMode.preference == pref
+                                TextButton(onClick = { PowerMode.setPreference(ctx, pref) }) {
+                                    Text(if (selected) "●${pref.id}" else "${pref.id}")
+                                }
+                            }
                         }
-                        TextButton(onClick = { PowerMode.setPreference(ctx, pref) }) {
-                            Text(if (selected) "● $label" else label)
-                        }
+                    }
+                    TextButton(onClick = { PowerMode.setPreference(ctx, PerfLevel.BALANCED) }) {
+                        Text(if (en) "Reset to Balanced" else "Về mặc định (Balanced)")
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
