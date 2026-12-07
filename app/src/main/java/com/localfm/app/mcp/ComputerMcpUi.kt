@@ -258,23 +258,42 @@ fun ComputerMcpHub(onDismiss: () -> Unit) {
                         val id = selectedId
                         if (id == null) Text("Kết nối server trước")
                         else {
-                            fun row(label: String, v: Boolean, set: (Boolean) -> Unit) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(label, Modifier.weight(1f))
-                                    Switch(checked = v, onCheckedChange = {
-                                        set(it)
-                                        McpServerRepository.setPerms(ctx, id, perm)
-                                    })
-                                }
-                            }
                             Text("Quyền cho server $id (mặc định an toàn)", style = MaterialTheme.typography.titleSmall)
-                            row("File Read", perm.fileRead) { perm = perm.copy(fileRead = it) }
-                            row("File Search", perm.fileSearch) { perm = perm.copy(fileSearch = it) }
-                            row("File Create", perm.fileCreate) { perm = perm.copy(fileCreate = it) }
-                            row("File Edit", perm.fileEdit) { perm = perm.copy(fileEdit = it) }
-                            row("File Delete", perm.fileDelete) { perm = perm.copy(fileDelete = it) }
-                            row("Terminal", perm.terminal) { perm = perm.copy(terminal = it) }
-                            row("Screenshot/Control", perm.screenshot) { perm = perm.copy(screenshot = it) }
+                            McpPermRow("File Read", perm.fileRead) {
+                                val p = perm.copy(fileRead = it)
+                                perm = p
+                                McpServerRepository.setPerms(ctx, id, p)
+                            }
+                            McpPermRow("File Search", perm.fileSearch) {
+                                val p = perm.copy(fileSearch = it)
+                                perm = p
+                                McpServerRepository.setPerms(ctx, id, p)
+                            }
+                            McpPermRow("File Create", perm.fileCreate) {
+                                val p = perm.copy(fileCreate = it)
+                                perm = p
+                                McpServerRepository.setPerms(ctx, id, p)
+                            }
+                            McpPermRow("File Edit", perm.fileEdit) {
+                                val p = perm.copy(fileEdit = it)
+                                perm = p
+                                McpServerRepository.setPerms(ctx, id, p)
+                            }
+                            McpPermRow("File Delete", perm.fileDelete) {
+                                val p = perm.copy(fileDelete = it)
+                                perm = p
+                                McpServerRepository.setPerms(ctx, id, p)
+                            }
+                            McpPermRow("Terminal", perm.terminal) {
+                                val p = perm.copy(terminal = it)
+                                perm = p
+                                McpServerRepository.setPerms(ctx, id, p)
+                            }
+                            McpPermRow("Screenshot/Control", perm.screenshot) {
+                                val p = perm.copy(screenshot = it)
+                                perm = p
+                                McpServerRepository.setPerms(ctx, id, p)
+                            }
                         }
                     }
                     "log" -> {
@@ -326,5 +345,16 @@ fun ComputerMcpHub(onDismiss: () -> Unit) {
                 TextButton(onClick = { confirmTool = null }) { Text("Hủy") }
             }
         )
+    }
+}
+
+@Composable
+private fun McpPermRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

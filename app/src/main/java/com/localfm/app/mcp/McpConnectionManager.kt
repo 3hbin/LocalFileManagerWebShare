@@ -1,6 +1,7 @@
 package com.localfm.app.mcp
 
 import android.content.Context
+import com.localfm.app.NetworkUtils
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -13,7 +14,7 @@ object McpConnectionManager {
 
     suspend fun connect(ctx: Context, cfg: McpServerConfig): ComputerMcpClient = mutex.withLock {
         val token = if (cfg.useToken) McpServerRepository.getToken(ctx, cfg.id) else null
-        if (!isPrivateHttpUrl(cfg.baseUrl) && token.isNullOrBlank()) {
+        if (!NetworkUtils.isPrivateHttpUrl(cfg.baseUrl) && token.isNullOrBlank()) {
             error("Non-LAN URL requires token authentication")
         }
         val c = ComputerMcpClient(cfg.baseUrl, token)
