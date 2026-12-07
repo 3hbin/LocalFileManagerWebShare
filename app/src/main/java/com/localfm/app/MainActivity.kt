@@ -222,6 +222,8 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
     var localIp by remember { mutableStateOf(NetworkUtils.getLocalWifiIpv4(context)) }
     var showGuide by remember { mutableStateOf(!isFirstLaunchDone(context)) }
     var showComputerMcp by remember { mutableStateOf(false) }
+    var showApkToolkit by remember { mutableStateOf(false) }
+    var apkToolkitFile by remember { mutableStateOf<File?>(null) }
     var showVirtualTermux by remember { mutableStateOf(false) }
 
     // Trạng thái các dialog thao tác tệp — gọn như dialog sửa báo thức
@@ -934,6 +936,12 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
                         showTemplates = true; showMore = false
                     }
                     MoreItem(Icons.Outlined.Android, "Trình cài APK / XAPK") { showInstaller = true; showMore = false }
+                    MoreItem(Icons.Outlined.Build, "APK Toolkit") {
+                        val apk = selected.map { File(it) }.firstOrNull { it.isFile && it.extension.lowercase() == "apk" }
+                        if (apk == null) toast(context, "Chọn một file .apk")
+                        else { apkToolkitFile = apk; showApkToolkit = true }
+                        showMore = false
+                    }
                     MoreItem(Icons.Outlined.Edit, "Tên link Web Share") { showShareName = true; showMore = false }
                     MoreItem(Icons.Outlined.History, "Lịch sử thao tác") { showOpLog = true; showMore = false }
                     MoreItem(Icons.Outlined.Share, "Gửi nhanh qua mạng nội bộ") {
@@ -1304,6 +1312,12 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
     }
     if (showComputerMcp) {
         com.localfm.app.mcp.ComputerMcpHub(onDismiss = { showComputerMcp = false })
+    }
+    if (showApkToolkit) {
+        val f = apkToolkitFile
+        if (f != null) {
+            com.localfm.app.apktoolkit.ApkToolkitDialog(apk = f, onDismiss = { showApkToolkit = false; apkToolkitFile = null })
+        } else showApkToolkit = false
     }
     if (showSettings) {
         SettingsDialog(

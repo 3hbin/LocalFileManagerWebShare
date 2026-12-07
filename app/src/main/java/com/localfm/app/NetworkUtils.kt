@@ -101,10 +101,8 @@ object NetworkUtils {
     }
 
     /**
-     * URL có host thuộc mạng riêng / loopback (không bắt buộc token MCP).
-     * IPv4: 127/8, 10/8, 172.16-31/12, 192.168/16, 169.254/16
-     * IPv6: ::1, fc00::/7, fe80::/10; host "localhost"
-     * Không parse được hoặc host public → false.
+     * Private/loopback host via URI + InetAddress (not string prefix heuristics).
+     * Unresolvable hostnames → false (do not trust as LAN).
      */
     fun isPrivateHttpUrl(url: String): Boolean {
         val raw = url.trim()
@@ -116,26 +114,36 @@ object NetworkUtils {
                 else -> "http://$raw"
             }
             val uri = java.net.URI(withScheme)
-            val host = (uri.host ?: return false).trim().lowercase(Locale.US)
+            val host = uri.host?.trim()?.lowercase(Locale.US) ?: return false
             if (host.isEmpty()) return false
-            if (host == "localhost") return true
-            val h = host.removePrefix("[").removeSuffix("]")
+            isPrivateHost(host)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isPrivateHost(host: String): Boolean {
+        val h = host.removePrefix("[").removeSuffix("]").trim()
+        if (h.isEmpty()) return false
+        if (h.equals("localhost", ignoreCase = true)) return true
+        return try {
+            val addr = java.net.InetAddress.getByName(h)
             when {
-                h == "::1" || h == "0:0:0:0:0:0:0:1" -> true
-                h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd") -> true
-                else -> isPrivateIpv4(h)
+                addr.isLoopbackAddress -> true
+                addr.isLinkLocalAddress -> true
+                addr.isSiteLocalAddress -> true
+                else -> {
+                    if (addr is java.net.Inet6Address) {
+                        val b = addr.address
+                        if (b.size == 16 && (b[0].toInt() and 0xfe) == 0xfc) return true
+                    }
+                    false
+                }
             }
         } catch (_: Exception) {
             false
         }
     }
 
-    /** RFC1918 + loopback + link-local IPv4. */
-    fun isPrivateIpv4(host: String): Boolean {
-        if (host == "127.0.0.1" || host.startsWith("127.")) return true
-        if (host.startsWith("10.")) return true
-        if (host.startsWith("192.168.")) return true
-        if (host.startsWith("169.254.")) return true
-        return isPrivate172(host)
-    }
+    fun isPrivateIpv4(host: String): Boolean = isPrivateHost(host)
 }

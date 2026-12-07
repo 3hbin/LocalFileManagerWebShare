@@ -14,8 +14,10 @@ object McpConnectionManager {
 
     suspend fun connect(ctx: Context, cfg: McpServerConfig): ComputerMcpClient = mutex.withLock {
         val token = if (cfg.useToken) McpServerRepository.getToken(ctx, cfg.id) else null
-        if (!NetworkUtils.isPrivateHttpUrl(cfg.baseUrl) && token.isNullOrBlank()) {
-            error("Non-LAN URL requires token authentication")
+        val privateLan = NetworkUtils.isPrivateHttpUrl(cfg.baseUrl)
+        val tok = token?.trim().orEmpty()
+        if (!privateLan && tok.length < 16) {
+            error("Non-LAN URL requires a strong token (min 16 characters)")
         }
         val c = ComputerMcpClient(cfg.baseUrl, token)
         val (ok, ms) = c.health()

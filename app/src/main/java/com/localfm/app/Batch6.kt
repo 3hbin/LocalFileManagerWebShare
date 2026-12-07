@@ -123,122 +123,122 @@ fun OpLogDialog(onDismiss: () -> Unit) {
 /* ---------- 28. Chế độ hiệu năng: Auto / Low-end / Full ---------- */
 
 /** Mức người dùng chọn trong Cài đặt. */
-enum class PerfPref {
-    /** Tự đánh giá theo RAM, số lõi CPU, low-ram flag, tiết kiệm pin hệ thống. */
-    AUTO,
-    /** Tiết kiệm tài nguyên: bỏ thumbnail, giới hạn tìm kiếm, không đếm mục thư mục. */
-    LOW,
-    /** Đầy đủ tính năng media. */
-    FULL
+enum class PerfLevel(
+    val id: Int,
+    val key: String,
+    val titleVi: String,
+    val titleEn: String,
+    val descVi: String,
+    val thumbSlots: Int,
+    val parallelThumbs: Int,
+    val searchLimit: Int,
+    val searchDepth: Int,
+    val skipDirCount: Boolean,
+    val allowThumbs: Boolean
+) {
+    FULL_EFFECTS(1, "full_effects", "Full Effects", "Full Effects", "Đầy đủ hiệu ứng và thumbnail", 128, 3, 400, 12, false, true),
+    SPEED(2, "speed", "Speed", "Speed", "Ưu tiên tốc độ cuộn", 96, 3, 350, 12, false, true),
+    LIGHT_OPT(3, "light_opt", "Light Optimization", "Light Optimization", "Giảm nhẹ decode song song", 80, 2, 320, 11, false, true),
+    LIGHT_BAL(4, "light_bal", "Light Balance", "Light Balance", "Cân bằng nhẹ", 64, 2, 300, 10, false, true),
+    BALANCED(5, "balanced", "Balanced", "Balanced", "Cân bằng mặc định", 48, 2, 280, 10, false, true),
+    RAM_SAVER(6, "ram_saver", "RAM Saver", "RAM Saver", "Giảm cache thumbnail", 32, 2, 200, 8, false, true),
+    BG_SAVER(7, "bg_saver", "Background Saver", "Background Saver", "Hạn chế tác vụ nặng nền", 24, 1, 180, 8, true, true),
+    HIGH_SAVER(8, "high_saver", "High Resource Saver", "High Resource Saver", "Tắt hầu hết thumbnail", 16, 1, 120, 6, true, false),
+    MAX_OPT(9, "max_opt", "Maximum Optimization", "Maximum Optimization", "Tối ưu mạnh máy RAM thấp", 12, 1, 80, 5, true, false),
+    ULTRA(10, "ultra", "Ultra Saver", "Ultra Saver", "Tiết kiệm tối đa", 8, 1, 60, 4, true, false);
+
+    companion object {
+        fun fromKey(k: String?): PerfLevel = entries.find { it.key == k } ?: BALANCED
+    }
 }
+
+typealias PerfPref = PerfLevel
 
 object PowerMode {
     private const val P = "local_fm_prefs"
-    private const val KEY_PREF = "perf_pref"
+    private const val KEY_PREF = "perf_level"
     private const val KEY_LEGACY = "power_saving"
+    private const val KEY_LEGACY_PREF = "perf_pref"
 
-    /** Tuỳ chọn người dùng (Auto / Low / Full). */
-    var preference by mutableStateOf(PerfPref.AUTO)
+    var preference by mutableStateOf(PerfLevel.BALANCED)
         private set
-
-    /** Máy đang bật tiết kiệm pin của hệ thống. */
     var systemSaving by mutableStateOf(false)
         private set
-
-    /** Kết quả đánh giá phần cứng (chỉ tính một lần mỗi phiên). */
-    private var hardwareLowEnd: Boolean = false
+    private var hardwareLowEnd = false
     private var loaded = false
 
-    /**
-     * true = đang ở chế độ tiết kiệm hiệu quả (bỏ thumbnail nặng, hạn chế I/O metadata).
-     * Giữ tên `active` / `manual` để tương thích code cũ.
-     */
-    val active: Boolean
-        get() = when (preference) {
-            PerfPref.LOW -> true
-            PerfPref.FULL -> false
-            PerfPref.AUTO -> systemSaving || hardwareLowEnd
+    val active: Boolean get() = !effective().allowThumbs
+    val manual: Boolean get() = preference.id >= PerfLevel.HIGH_SAVER.id
+
+    fun effective(): PerfLevel {
+        var lvl = preference
+        if (systemSaving && hardwareLowEnd && lvl.id < PerfLevel.HIGH_SAVER.id) {
+            lvl = PerfLevel.HIGH_SAVER
+        } else if (systemSaving && lvl.id < PerfLevel.BG_SAVER.id) {
+            lvl = PerfLevel.BG_SAVER
         }
+        return lvl
+    }
 
-    /** Tương thích menu cũ: “chế độ tiết kiệm thủ công” ≈ preference == LOW. */
-    val manual: Boolean get() = preference == PerfPref.LOW
-
-    fun searchLimit(): Int = if (active) 120 else 300
-    fun thumbMemSlots(): Int = if (active) 24 else 96
-    fun skipDirChildCount(): Boolean = active
-    fun maxParallelThumbs(): Int = if (active) 1 else 3
+    fun searchLimit(): Int = effective().searchLimit
+    fun thumbMemSlots(): Int = effective().thumbSlots
+    fun skipDirChildCount(): Boolean = effective().skipDirCount
+    fun maxParallelThumbs(): Int = effective().parallelThumbs
+    fun allowThumbnails(): Boolean = effective().allowThumbs
+    fun searchMaxDepth(): Int = effective().searchDepth
 
     fun init(ctx: Context) {
         if (loaded) return
         loaded = true
         val sp = ctx.applicationContext.getSharedPreferences(P, 0)
-        preference = when (sp.getString(KEY_PREF, null)) {
-            "low" -> PerfPref.LOW
-            "full" -> PerfPref.FULL
-            "auto" -> PerfPref.AUTO
-            else -> {
-                // Migrate từ boolean power_saving cũ
-                if (sp.getBoolean(KEY_LEGACY, false)) PerfPref.LOW else PerfPref.AUTO
-            }
+        val key = sp.getString(KEY_PREF, null) ?: sp.getString(KEY_LEGACY_PREF, null)
+        preference = when (key) {
+            null -> if (sp.getBoolean(KEY_LEGACY, false)) PerfLevel.HIGH_SAVER
+                    else if (detectLowEndHardware(ctx)) PerfLevel.HIGH_SAVER
+                    else PerfLevel.BALANCED
+            "auto" -> if (detectLowEndHardware(ctx)) PerfLevel.HIGH_SAVER else PerfLevel.BALANCED
+            "low" -> PerfLevel.HIGH_SAVER
+            "full" -> PerfLevel.FULL_EFFECTS
+            else -> PerfLevel.fromKey(key)
         }
         systemSaving = systemPowerSave(ctx)
         hardwareLowEnd = detectLowEndHardware(ctx)
     }
 
-    /** Đánh giá thiết bị yếu: low-ram flag, RAM tổng, số lõi — không dựa vào tên máy. */
-    fun detectLowEndHardware(ctx: Context): Boolean {
-        return try {
-            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-            if (am.isLowRamDevice) return true
+    fun detectLowEndHardware(ctx: Context): Boolean = try {
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        if (am.isLowRamDevice) true
+        else {
             val mi = android.app.ActivityManager.MemoryInfo()
             am.getMemoryInfo(mi)
             val totalMb = mi.totalMem / (1024L * 1024L)
             val cores = Runtime.getRuntime().availableProcessors()
-            // Galaxy A12 ~3–4 GB RAM; coi < 4.5 GB hoặc ≤ 4 lõi là low-end
-            totalMb > 0 && totalMb < 4600 || cores in 1..4
-        } catch (_: Exception) {
-            false
+            (totalMb in 1 until 4600) || cores in 1..4
         }
-    }
+    } catch (_: Exception) { false }
 
     private fun systemPowerSave(ctx: Context): Boolean =
         ctx.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
 
-    fun setPreference(ctx: Context, pref: PerfPref) {
+    fun setPreference(ctx: Context, pref: PerfLevel) {
         preference = pref
         ctx.applicationContext.getSharedPreferences(P, 0).edit()
-            .putString(
-                KEY_PREF,
-                when (pref) {
-                    PerfPref.AUTO -> "auto"
-                    PerfPref.LOW -> "low"
-                    PerfPref.FULL -> "full"
-                }
-            )
-            .putBoolean(KEY_LEGACY, pref == PerfPref.LOW)
+            .putString(KEY_PREF, pref.key)
+            .putBoolean(KEY_LEGACY, pref.id >= PerfLevel.HIGH_SAVER.id)
             .apply()
-        // Đổi kích thước cache thumbnail theo chế độ
         ThumbCache.resizeForPowerMode()
     }
 
-    /** Tương thích nút menu cũ: bật/tắt Low thủ công. */
     fun setManual(ctx: Context, on: Boolean) {
-        setPreference(ctx, if (on) PerfPref.LOW else PerfPref.FULL)
+        setPreference(ctx, if (on) PerfLevel.HIGH_SAVER else PerfLevel.FULL_EFFECTS)
     }
 
-    /**
-     * Hệ thống đổi tiết kiệm pin: cập nhật cờ, **không** tự tắt Web Share
-     * (phiên chia sẻ hợp lệ phải do người dùng / Auto-off quyết định).
-     */
     fun onSystemChange(ctx: Context) {
         systemSaving = systemPowerSave(ctx)
     }
 
-    fun label(en: Boolean = false): String = when (preference) {
-        PerfPref.AUTO -> if (en) "Auto" else "Tự động"
-        PerfPref.LOW -> if (en) "Low-end" else "Tiết kiệm"
-        PerfPref.FULL -> if (en) "Full" else "Đầy đủ"
-    }
+    fun label(en: Boolean = false): String =
+        if (en) preference.titleEn else preference.titleVi
 }
 
 /** Lắng nghe đổi trạng thái tiết kiệm pin của hệ thống trong khi app đang mở. */

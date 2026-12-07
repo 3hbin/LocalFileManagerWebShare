@@ -144,7 +144,22 @@ fun ComputerMcpHub(onDismiss: () -> Unit) {
                                     tab = "srv"
                                 }
                             }
-                        }) { Text("Quét LAN (không tự kết nối)") }
+                        }) { Text("Quét LAN UDP (không tự kết nối)") }
+                        TextButton(onClick = {
+                            run {
+                                status = "Đang quét DNS-SD…"
+                                val found = McpNsdDiscovery.discover(ctx)
+                                if (found.isEmpty()) {
+                                    status = "Không thấy _lfm-mcp._tcp (NSD). Server cần publish DNS-SD."
+                                } else {
+                                    found.forEach { disc ->
+                                        val existing = McpServerRepository.list(ctx).any { it.baseUrl == disc.baseUrl }
+                                        if (!existing) McpServerRepository.upsert(ctx, disc)
+                                    }
+                                    status = "NSD: ${found.size} server (chưa kết nối)"
+                                }
+                            }
+                        }) { Text("Quét DNS-SD (_lfm-mcp._tcp)") }
                         TextButton(onClick = {
                             run {
                                 McpConnectionManager.disconnect(ctx)

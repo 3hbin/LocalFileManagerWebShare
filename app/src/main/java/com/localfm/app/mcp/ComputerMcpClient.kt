@@ -21,6 +21,16 @@ import org.json.JSONObject
  * MCP-compatible JSON-RPC 2.0 client over HTTP POST /mcp
  * Matches computer-mcp-server/server.py
  */
+/** JSON-RPC error with optional structured data (e.g. confirm_token). */
+class McpRpcException(
+    message: String,
+    val code: Int = -32000,
+    val data: JSONObject? = null
+) : Exception(message) {
+    fun confirmToken(): String? = data?.optString("confirm_token")?.takeIf { it.isNotBlank() }
+    fun ttl(): Int = data?.optInt("ttl", 90) ?: 90
+}
+
 class ComputerMcpClient(
     private val baseUrl: String,
     private val token: String? = null,
@@ -116,7 +126,12 @@ class ComputerMcpClient(
             val resp = JSONObject(text)
             if (resp.has("error")) {
                 val err = resp.getJSONObject("error")
-                error(err.optString("message", "RPC error"))
+                val data = err.optJSONObject("data")
+                throw McpRpcException(
+                    err.optString("message", "RPC error"),
+                    err.optInt("code", -32000),
+                    data
+                )
             }
             resp.optJSONObject("result") ?: JSONObject()
         } finally {

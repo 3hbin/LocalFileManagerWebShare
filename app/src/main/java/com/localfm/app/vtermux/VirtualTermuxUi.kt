@@ -226,6 +226,13 @@ fun VirtualTermuxHub(onDismiss: () -> Unit) {
                         }) { Text("Self-test Alpine (cat/uname/id/pwd/apk)") }
                         TextButton(onClick = {
                             scope.launch {
+                                status = "Probe runtimes…"
+                                val list = RuntimeProbe.probeCommon(ctx)
+                                status = list.joinToString("\n") { "${it.name}: ${if (it.ok) "OK" else "NO"} ${it.detail}" }
+                            }
+                        }) { Text("Probe python/node/npm/git/ssh (thực tế)") }
+                        TextButton(onClick = {
+                            scope.launch {
                                 try {
                                     val (c, o) = AlpineExec.run(ctx, listOf("/sbin/apk", "update"), 180_000)
                                     status = "apk update exit=$c\n" + o.take(1500)

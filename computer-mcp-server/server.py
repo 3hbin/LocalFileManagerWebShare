@@ -40,6 +40,63 @@ CMD_TIMEOUT = 30
 RATE_WINDOW = 1.0
 RATE_MAX = 30
 _rate = {}  # ip -> [timestamps]
+_confirm_tokens = {}  # token -> (tool, fingerprint, expires)
+CONFIRM_TTL = 90.0
+CONFIRM_ERR = -32001
+
+DEFAULT_PERMS = {
+    "fs_list": True, "fs_search": True, "fs_stat": True, "fs_read": True,
+    "fs_mkdir": False, "fs_rename": False, "fs_copy": False,
+    "fs_write": False, "fs_delete": False,
+    "terminal_run": False, "server_info": True,
+    "screen_info": False, "screen_capture": False,
+    "input_mouse": False, "input_key": False,
+}
+SENSITIVE_TOOLS = {"fs_write", "fs_delete", "terminal_run", "fs_rename", "fs_copy", "fs_mkdir"}
+
+def _fingerprint(tool: str, args: dict) -> str:
+    base = {k: v for k, v in args.items() if k not in ("confirm", "confirm_token")}
+    blob = json.dumps({"t": tool, "a": base}, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+def issue_confirm_token(tool: str, args: dict) -> str:
+    base = {k: v for k, v in args.items() if k not in ("confirm", "confirm_token")}
+    tok = hashlib.sha256(f"{time.time()}:{tool}:{os.urandom(16).hex()}".encode()).hexdigest()[:32]
+    _confirm_tokens[tok] = (tool, _fingerprint(tool, base), time.time() + CONFIRM_TTL)
+    now = time.time()
+    for k in [k for k, v in _confirm_tokens.items() if v[2] < now]:
+        _confirm_tokens.pop(k, None)
+    return tok
+
+class ConfirmTokenRequired(Exception):
+    def __init__(self, tool: str, token: str):
+        self.tool = tool
+        self.token = token
+        super().__init__("CONFIRM_TOKEN_REQUIRED")
+
+def verify_confirm_token(tool: str, args: dict) -> None:
+    token = str(args.get("confirm_token") or "").strip()
+    if not token:
+        new_tok = issue_confirm_token(tool, args)
+        raise ConfirmTokenRequired(tool, new_tok)
+    entry = _confirm_tokens.pop(token, None)
+    if entry is None:
+        raise PermissionError("confirm_token invalid or already used")
+    exp_tool, fp, exp = entry
+    if exp < time.time():
+        raise PermissionError("confirm_token expired")
+    if exp_tool != tool:
+        raise PermissionError("confirm_token tool mismatch")
+    base = {k: v for k, v in args.items() if k not in ("confirm", "confirm_token")}
+    if fp != _fingerprint(tool, base):
+        raise PermissionError("confirm_token does not match this request")
+
+def server_allows(tool: str) -> bool:
+    perms = CONFIG.get("permissions") or {}
+    if tool in perms:
+        return bool(perms[tool])
+    return bool(DEFAULT_PERMS.get(tool, False))
+
 
 # -------------------- config --------------------
 
@@ -52,6 +109,7 @@ def load_config(path: Path) -> dict:
         "allowed_roots": [str(Path.home())],
         "terminal_allowlist": ["python", "python3", "node", "npm", "git", "dir", "ls", "pwd", "echo", "type", "cat", "where", "which"],
         "control_enabled": False,
+        "permissions": dict(DEFAULT_PERMS),
         "server_name": socket.gethostname(),
         "mcp_version": "2024-11-05",
     }
@@ -87,8 +145,9 @@ def rate_ok(ip: str) -> bool:
 
 def check_token(handler: BaseHTTPRequestHandler) -> bool:
     expected = (CONFIG.get("token") or "").strip()
+    require = bool(CONFIG.get("require_token", False))
     if not expected:
-        return True
+        return not require
     auth = handler.headers.get("Authorization", "")
     token = handler.headers.get("X-MCP-Token", "")
     if auth.lower().startswith("bearer "):
@@ -230,6 +289,10 @@ def tool_defs() -> List[dict]:
 
 
 def call_tool(name: str, arguments: dict) -> Any:
+    if not server_allows(name):
+        raise PermissionError(f"Server denied tool: {name}")
+    if name in SENSITIVE_TOOLS:
+        verify_confirm_token(name, arguments)
     if name == "server_info":
         return {
             "name": CONFIG.get("server_name"),
@@ -317,8 +380,7 @@ def call_tool(name: str, arguments: dict) -> Any:
             shutil.copy2(src, dst)
         return {"ok": True, "path": str(dst)}
     if name == "fs_delete":
-        if not arguments.get("confirm"):
-            raise PermissionError("confirm=true required")
+        # sensitive ops gated by verify_confirm_token at entry
         p = under_allowed(arguments["path"])
         if p.is_dir():
             p.rmdir()  # empty only
@@ -326,8 +388,7 @@ def call_tool(name: str, arguments: dict) -> Any:
             p.unlink()
         return {"ok": True}
     if name == "fs_write":
-        if not arguments.get("confirm"):
-            raise PermissionError("confirm=true required")
+        # sensitive ops gated by verify_confirm_token at entry
         p = under_allowed(arguments["path"])
         content = arguments.get("content") or ""
         if len(content.encode("utf-8")) > MAX_READ * 2:
@@ -339,8 +400,7 @@ def call_tool(name: str, arguments: dict) -> Any:
         p.write_text(content, encoding="utf-8")
         return {"ok": True, "path": str(p)}
     if name == "terminal_run":
-        if not arguments.get("confirm"):
-            raise PermissionError("confirm=true required")
+        # sensitive ops gated by verify_confirm_token at entry
         argv = arguments.get("argv") or []
         if not isinstance(argv, list) or not argv:
             raise ValueError("argv must be non-empty list")
@@ -407,11 +467,29 @@ def handle_rpc(msg: dict) -> dict:
         else:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
         return {"jsonrpc": "2.0", "id": mid, "result": result}
+    except ConfirmTokenRequired as e:
+        return {
+            "jsonrpc": "2.0",
+            "id": mid,
+            "error": {
+                "code": CONFIRM_ERR,
+                "message": "CONFIRM_TOKEN_REQUIRED",
+                "data": {
+                    "confirm_token": e.token,
+                    "ttl": int(CONFIRM_TTL),
+                    "tool": e.tool,
+                },
+            },
+        }
     except Exception as e:
         return {
             "jsonrpc": "2.0",
             "id": mid,
-            "error": {"code": -32000, "message": str(e), "data": traceback.format_exc()[-500:]},
+            "error": {
+                "code": -32000,
+                "message": str(e),
+                "data": {"type": type(e).__name__},
+            },
         }
 
 
@@ -508,17 +586,69 @@ def discovery_loop(http_port: int, stop: threading.Event):
     sock.close()
 
 
+
+def mdns_publish(http_port: int, stop: threading.Event):
+    """Optional DNS-SD publish via zeroconf. Falls back silently if not installed."""
+    try:
+        from zeroconf import ServiceInfo, Zeroconf
+        import socket as _socket
+    except Exception as e:
+        print("mDNS: zeroconf not installed (%s). pip install zeroconf" % e)
+        return
+    try:
+        hostname = CONFIG.get("server_name") or _socket.gethostname()
+        # Get a non-loopback IPv4 if possible
+        ip = "127.0.0.1"
+        try:
+            for info in _socket.getaddrinfo(hostname, None, _socket.AF_INET):
+                cand = info[4][0]
+                if not cand.startswith("127."):
+                    ip = cand
+                    break
+        except Exception:
+            pass
+        desc = {"path": "/mcp", "version": str(CONFIG.get("mcp_version", ""))}
+        service = ServiceInfo(
+            "_lfm-mcp._tcp.local.",
+            "%s._lfm-mcp._tcp.local." % hostname,
+            addresses=[_socket.inet_aton(ip)],
+            port=http_port,
+            properties=desc,
+            server="%s.local." % hostname,
+        )
+        zc = Zeroconf()
+        zc.register_service(service)
+        print("mDNS: published _lfm-mcp._tcp on %s:%s" % (ip, http_port))
+        while not stop.is_set():
+            time.sleep(0.5)
+        zc.unregister_service(service)
+        zc.close()
+    except Exception as e:
+        print("mDNS publish failed:", e)
+
+
 def main():
     global CONFIG
     ap = argparse.ArgumentParser(description="LocalFM Computer MCP Server")
-    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--config", default="mcp_config.json")
     args = ap.parse_args()
     CONFIG = load_config(Path(args.config))
+    host = args.host.strip()
+    loopback = host in ("127.0.0.1", "::1", "localhost")
+    tok = (CONFIG.get("token") or "").strip()
+    if not loopback:
+        CONFIG["require_token"] = True
+        if len(tok) < 16:
+            raise SystemExit(
+                "Refusing non-loopback bind without strong token "
+                "(token >= 16 chars in mcp_config.json, or --host 127.0.0.1)."
+            )
     stop = threading.Event()
     t = threading.Thread(target=discovery_loop, args=(args.port, stop), daemon=True)
     t.start()
+    threading.Thread(target=mdns_publish, args=(args.port, stop), daemon=True).start()
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Computer MCP listening on http://{args.host}:{args.port}/mcp")
     print(f"Health: http://127.0.0.1:{args.port}/health")
