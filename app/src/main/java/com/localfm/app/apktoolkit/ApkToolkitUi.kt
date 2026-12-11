@@ -3,8 +3,10 @@ package com.localfm.app.apktoolkit
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -136,7 +138,12 @@ fun ApkToolkitDialog(apk: File, onDismiss: () -> Unit) {
                             Text("${d.name} magic=${d.magic} str=${d.stringCount} type=${d.typeCount} method=${d.methodCount} class=${d.classCount} ok=${d.ok}")
                             Text("classes: " + d.sampleClasses.take(15).joinToString(), style = MaterialTheme.typography.labelSmall)
                         }
-                        Text("Không decompile bytecode → smali.", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            "Chỉ đếm string/class trong DEX.\n" +
+                                "Không mở / không sửa mã smali.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     "sig" -> {
                         TextButton(onClick = {
@@ -199,17 +206,33 @@ fun ApkToolkitDialog(apk: File, onDismiss: () -> Unit) {
 
 @Composable
 private fun RowChips(tab: String, onSelect: (String) -> Unit) {
-    androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        listOf(
-            "info" to "Info",
-            "extract" to "Extract",
-            "manifest" to "Manifest",
-            "dex" to "DEX",
-            "sig" to "Sign",
-            "compare" to "Diff",
-            "limits" to "Limits"
-        ).forEach { (id, label) ->
-            FilterChip(selected = tab == id, onClick = { onSelect(id) }, label = { Text(label) })
+    val row1 = listOf("info" to "Info", "extract" to "Extract", "manifest" to "Manifest", "dex" to "DEX")
+    val row2 = listOf("sig" to "Sign", "compare" to "Diff", "limits" to "Limits")
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+        ) {
+            row1.forEach { (id, label) ->
+                FilterChip(selected = tab == id, onClick = { onSelect(id) }, label = { Text(label) })
+            }
         }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+        ) {
+            row2.forEach { (id, label) ->
+                FilterChip(selected = tab == id, onClick = { onSelect(id) }, label = { Text(label) })
+            }
+        }
+        Text(
+            "Vuốt ngang nếu thiếu tab · Tab hiện tại: ${tab.uppercase()}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }

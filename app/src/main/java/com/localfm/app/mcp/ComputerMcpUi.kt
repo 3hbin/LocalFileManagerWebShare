@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -118,8 +119,19 @@ fun ComputerMcpHub(onDismiss: () -> Unit) {
             ) {
                 if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("dash" to "Dashboard", "srv" to "Servers", "tools" to "Tools", "perm" to "Quyền", "log" to "Log").forEach { (id, label) ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    listOf(
+                        "dash" to "Dashboard",
+                        "srv" to "Servers",
+                        "tools" to "Tools",
+                        "perm" to "Quyền",
+                        "log" to "Log"
+                    ).forEach { (id, label) ->
                         FilterChip(selected = tab == id, onClick = { tab = id; refresh() }, label = { Text(label) })
                     }
                 }
@@ -249,6 +261,14 @@ fun ComputerMcpHub(onDismiss: () -> Unit) {
                         }
                     }
                     "tools" -> {
+                        if (selectedId == null && McpConnectionManager.activeServerId() == null) {
+                            Text(
+                                "Chưa kết nối server.\nVào tab Servers → Kết nối, rồi quay lại Tools.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+
                         OutlinedTextField(pathIn, { pathIn = it }, label = { Text("Path trên PC (allowed root)") }, modifier = Modifier.fillMaxWidth())
                         TextButton(onClick = {
                             callTool("server_info", JSONObject(), false)
