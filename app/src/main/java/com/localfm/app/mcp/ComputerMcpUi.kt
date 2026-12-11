@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,6 +55,15 @@ fun ComputerMcpHub(onDismiss: () -> Unit) {
         logs = McpActivityLogger.all(ctx)
         selectedId = McpConnectionManager.activeServerId()
         selectedId?.let { perm = McpServerRepository.perms(ctx, it) }
+    }
+
+    // Tự kết nối lại server đã lưu khi mở màn MCP (PC vẫn phải chạy server).
+    LaunchedEffect(Unit) {
+        status = "Đang kết nối lại..."
+        val ok = McpConnectionManager.reconnectLast(ctx)
+        status = if (ok) "Đã kết nối lại" else "Chưa kết nối (bật server PC rồi bấm Kết nối)"
+        refresh()
+        selectedId = McpConnectionManager.activeServerId()
     }
 
     fun toast(s: String) = Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show()
