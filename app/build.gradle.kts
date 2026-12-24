@@ -94,9 +94,18 @@ dependencies {
     implementation("org.tukaani:xz:1.10")
     // Lưu API key AI mã hoá
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    // Firebase: nhật ký chat (Firestore) và đăng nhập ẩn danh (Auth)
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-firestore")
+    implementation("com.google.firebase:firebase-auth")
     implementation("com.google.android.gms:play-services-auth:21.2.0")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+// Chỉ áp dụng plugin Google Services khi có app/google-services.json (không có thì build vẫn chạy, chỉ tắt nhật ký Firebase)
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
 }

@@ -34,6 +34,16 @@ jobs:
       - name: Grant execute permission for Gradle Wrapper
         run: chmod +x gradlew
 
+      - name: Write google-services.json
+        env:
+          GS_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GS_JSON" ]; then
+            echo "::warning::Không có GOOGLE_SERVICES_JSON, nhật ký Firebase sẽ bị tắt"
+            exit 0
+          fi
+          echo "$GS_JSON" > app/google-services.json
+
       - name: Decode signing keystore
         env:
           KS_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}

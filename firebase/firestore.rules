@@ -1,0 +1,20 @@
+rules_version = '2';
+// Quy tắc cho nhật ký chat của Local FM. Dán vào Firebase Console > Firestore > Rules.
+// Mỗi người (đăng nhập ẩn danh) chỉ đọc/ghi được chat của chính mình.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /chats/{chatId} {
+      allow create, update: if request.auth != null
+        && request.resource.data.uid == request.auth.uid;
+      allow read, delete: if request.auth != null
+        && resource.data.uid == request.auth.uid;
+
+      match /messages/{msgId} {
+        allow create: if request.auth != null
+          && request.resource.data.uid == request.auth.uid;
+        allow read, delete: if request.auth != null
+          && resource.data.uid == request.auth.uid;
+      }
+    }
+  }
+}

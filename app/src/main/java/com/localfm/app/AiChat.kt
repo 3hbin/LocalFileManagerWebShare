@@ -76,6 +76,12 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -130,6 +136,14 @@ object AiPrefs {
     fun setModel(ctx: Context, providerId: String, value: String) =
         prefs(ctx).edit().putString("model_$providerId", value.trim()).apply()
 
+    fun searchKey(ctx: Context): String = prefs(ctx).getString("search_key", "") ?: ""
+    fun setSearchKey(ctx: Context, value: String) =
+        prefs(ctx).edit().putString("search_key", value.trim()).apply()
+
+    fun logEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("log_firebase", false)
+    fun setLogEnabled(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("log_firebase", on).apply()
+
     fun provider(ctx: Context): String = prefs(ctx).getString("provider", "openai") ?: "openai"
     fun setProvider(ctx: Context, providerId: String) =
         prefs(ctx).edit().putString("provider", providerId).apply()
@@ -140,10 +154,14 @@ object AiPrefs {
 /** Tệp đính kèm: ảnh có base64, văn bản có text, file khác chỉ có tên. */
 class AiAttachment(val name: String, val mime: String, val text: String?, val base64: String?)
 
-data class ToolCall(val id: String, val name: String, val args: JSONObject)
+data class ToolCall(val id: String, val name: String, val args: JSONObject, val raw: JSONObject? = null)
 
 sealed class AiMsg {
-    data class User(val text: String, val attachments: List<AiAttachment> = emptyList()) : AiMsg()
+    data class User(
+        val text: String,
+        val attachments: List<AiAttachment> = emptyList(),
+        val webContext: String? = null
+    ) : AiMsg()
     data class Assistant(val text: String, val calls: List<ToolCall>) : AiMsg()
     data class ToolResult(val callId: String, val name: String, val output: String) : AiMsg()
 }
@@ -159,6 +177,33 @@ class ToolSpec(
 
 private object AiHttp {
     fun call(method: String, url: String, headers: Map<String, String>, body: String?): String {
+        var attempt = 0
+        while (true) {
+            try {
+                return once(method, url, headers, body)
+            } catch (e: HttpException) {
+                if ((e.code == 500 || e.code == 503) && attempt < 3) {
+                    attempt++
+                    Thread.sleep(3000L * attempt * attempt)
+                } else throw IllegalStateException(e.message)
+            }
+        }
+    }
+
+    private class HttpException(val code: Int, message: String) : Exception(message)
+
+    fun friendly(code: Int, body: String): String {
+        val detail = body.take(300)
+        return when (code) {
+            429 -> "HTTP 429: vượt hạn mức (quota) của API key hoặc mô hình này. Kiểm tra gói/thanh toán của nhà cung cấp, hoặc chọn mô hình khác."
+            401, 403 -> "HTTP $code: API key sai hoặc không có quyền với mô hình này."
+            404 -> "HTTP 404: tên mô hình không tồn tại với nhà cung cấp này."
+            503 -> "HTTP 503: máy chủ đang quá tải, thử lại sau."
+            else -> "HTTP $code: $detail"
+        }
+    }
+
+    private fun once(method: String, url: String, headers: Map<String, String>, body: String?): String {
         val c = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 30_000
@@ -173,7 +218,7 @@ private object AiHttp {
         val code = c.responseCode
         val stream = if (code in 200..299) c.inputStream else c.errorStream
         val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        if (code !in 200..299) throw IllegalStateException("HTTP $code: ${text.take(300)}")
+        if (code !in 200..299) throw HttpException(code, friendly(code, text))
         return text
     }
 }
@@ -213,6 +258,7 @@ object AiApi {
     private fun userText(m: AiMsg.User): String = buildString {
         append(m.text)
         m.attachments.filter { it.text != null }.forEach { append("\n\n[Tệp ${it.name}]\n${it.text}") }
+        m.webContext?.let { append("\n\n[Kết quả tìm kiếm web - hãy dựa vào đây để trả lời và ghi nguồn bằng [số]]\n$it") }
     }.trim()
 
     private fun openAiUser(m: AiMsg.User): JSONObject {
@@ -250,7 +296,8 @@ object AiApi {
                     if (m.calls.isNotEmpty()) {
                         val tc = JSONArray()
                         m.calls.forEach { c ->
-                            tc.put(JSONObject().put("id", c.id).put("type", "function").put(
+                            // Dùng lại object gốc để giữ thought_signature (Gemini bắt buộc)
+                            tc.put(c.raw ?: JSONObject().put("id", c.id).put("type", "function").put(
                                 "function", JSONObject().put("name", c.name).put("arguments", c.args.toString())
                             ))
                         }
@@ -280,7 +327,7 @@ object AiApi {
             for (i in 0 until tc.length()) {
                 val item = tc.getJSONObject(i)
                 val f = item.getJSONObject("function")
-                calls += ToolCall(item.getString("id"), f.getString("name"), parseArgs(f.optString("arguments", "{}")))
+                calls += ToolCall(item.getString("id"), f.getString("name"), parseArgs(f.optString("arguments", "{}")), item)
             }
         }
         return Turn(text, calls)
@@ -343,6 +390,40 @@ object AiApi {
         }
         return Turn(text.toString(), calls)
     }
+}
+
+// ---------------- Tìm kiếm web (Brave Search, dùng cho mọi mô hình) ----------------
+
+object WebSearch {
+    class Hit(val title: String, val url: String, val desc: String)
+
+    fun search(key: String, query: String): List<Hit> {
+        val q = java.net.URLEncoder.encode(query.take(300), "UTF-8")
+        val c = (URL("https://api.search.brave.com/res/v1/web/search?q=$q&count=5")
+            .openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 20_000
+            readTimeout = 30_000
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("X-Subscription-Token", key)
+        }
+        val code = c.responseCode
+        val body = (if (code in 200..299) c.inputStream else c.errorStream)
+            ?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (code !in 200..299) throw IllegalStateException("Tìm kiếm web lỗi HTTP $code: ${body.take(200)}")
+        val arr = JSONObject(body).optJSONObject("web")?.optJSONArray("results") ?: return emptyList()
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            Hit(
+                o.optString("title").replace(Regex("<[^>]+>"), ""),
+                o.optString("url"),
+                o.optString("description").replace(Regex("<[^>]+>"), "")
+            )
+        }
+    }
+
+    fun format(hits: List<Hit>): String =
+        hits.mapIndexed { i, h -> "[${i + 1}] ${h.title}\n${h.url}\n${h.desc}" }.joinToString("\n\n")
 }
 
 // ---------------- Đọc tệp đính kèm ----------------
@@ -496,8 +577,15 @@ class AiSession(private val root: File, private val onChanged: () -> Unit) {
     var pending by mutableStateOf<Pending?>(null)
     private val history = ArrayList<AiMsg>()
 
+    // Nhật ký Firebase: mỗi lần mở/xoá cuộc trò chuyện là một phiên mới
+    private var sessionId = java.util.UUID.randomUUID().toString()
+    private var logOn = false
+    private var logProvider = ""
+    private var logModel = ""
+
     private suspend fun add(m: AiMsg) {
         history += m
+        if (logOn) ChatLog.append(sessionId, logProvider, logModel, m)
         withContext(Dispatchers.Main) { msgs += m }
     }
 
@@ -510,6 +598,7 @@ class AiSession(private val root: File, private val onChanged: () -> Unit) {
     fun clear() {
         history.clear()
         msgs.clear()
+        sessionId = java.util.UUID.randomUUID().toString()
     }
 
     private fun system(): String =
@@ -517,13 +606,26 @@ class AiSession(private val root: File, private val onChanged: () -> Unit) {
         "Dùng công cụ để thao tác file (chỉ trong thư mục này). Với mọi chỉnh sửa hoặc xoá, người dùng sẽ được hỏi xác nhận. " +
         "Khi viết code, hãy tạo file với đúng đuôi. Trả lời bằng tiếng Việt, ngắn gọn."
 
-    suspend fun send(text: String, attachments: List<AiAttachment>, p: AiProvider, key: String, model: String, webSearch: Boolean) {
+    suspend fun send(
+        text: String, attachments: List<AiAttachment>, p: AiProvider, key: String, model: String,
+        webSearch: Boolean, searchKey: String, logEnabled: Boolean
+    ) {
+        logOn = logEnabled
+        logProvider = p.id
+        logModel = model
         busy = true
         try {
             withContext(Dispatchers.IO) {
-                add(AiMsg.User(text, attachments))
+                var webCtx: String? = null
+                if (webSearch && !p.anthropic) {
+                    val q = text.ifBlank { attachments.joinToString(" ") { it.name } }
+                    val hits = WebSearch.search(searchKey, q)
+                    webCtx = if (hits.isEmpty()) "(Không tìm thấy kết quả nào)" else WebSearch.format(hits)
+                }
+                add(AiMsg.User(text, attachments, webCtx))
                 for (step in 0 until 8) {
-                    val turn = AiApi.chat(p, key, model, system(), history.toList(), AiTools.specs, webSearch)
+                    // Claude dùng công cụ web gốc; các mô hình khác dùng kết quả Brave ở trên
+                    val turn = AiApi.chat(p, key, model, system(), history.toList(), AiTools.specs, webSearch && p.anthropic)
                     add(AiMsg.Assistant(turn.text, turn.calls))
                     if (turn.calls.isEmpty()) return@withContext
                     for (c in turn.calls) {
@@ -617,12 +719,18 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
         val files = attachments.toList()
         when {
             session.busy || (t.isEmpty() && files.isEmpty()) -> Unit
+            webSearch && !provider.anthropic && AiPrefs.searchKey(ctx).isBlank() -> {
+                Toast.makeText(ctx, "Nhập khoá Brave Search trong Cài đặt AI", Toast.LENGTH_SHORT).show()
+                showSettings = true
+            }
             key.isBlank() -> { Toast.makeText(ctx, "Nhập API key trong Cài đặt AI", Toast.LENGTH_SHORT).show(); showSettings = true }
             model.isBlank() -> { Toast.makeText(ctx, "Chọn mô hình trước", Toast.LENGTH_SHORT).show(); showSettings = true }
             else -> {
                 input = ""
                 attachments.clear()
-                scope.launch { session.send(t, files, provider, key, model, webSearch && provider.anthropic) }
+                scope.launch {
+                    session.send(t, files, provider, key, model, webSearch, AiPrefs.searchKey(ctx), AiPrefs.logEnabled(ctx))
+                }
             }
         }
     }
@@ -738,18 +846,17 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                                             Text("Tìm kiếm trên web")
                                             Text(
                                                 if (provider.anthropic) "Dùng công cụ web của Claude"
-                                                else "Chỉ hỗ trợ với Claude",
+                                                else "Tìm bằng Brave Search",
                                                 style = MaterialTheme.typography.bodySmall
                                             )
                                         }
                                         Switch(
-                                            checked = webSearch && provider.anthropic,
-                                            enabled = provider.anthropic,
+                                            checked = webSearch,
                                             onCheckedChange = { webSearch = it }
                                         )
                                     }
                                 },
-                                onClick = { if (provider.anthropic) webSearch = !webSearch }
+                                onClick = { webSearch = !webSearch }
                             )
                         }
                     }
@@ -806,6 +913,87 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
     }
 }
 
+/** Đổi markdown (đậm, nghiêng, code, gạch ngang, link, tiêu đề, danh sách, trích dẫn, khối code) thành chữ có định dạng. */
+private fun mdToAnnotated(src: String): AnnotatedString = buildAnnotatedString {
+    val headingRe = Regex("^\\s*#{1,6}\\s+(.*)$")
+    val bulletRe = Regex("^\\s*[*-]\\s+(.*)$")
+    val quoteRe = Regex("^\\s*>\\s?(.*)$")
+    val ruleRe = Regex("^\\s*(-{3,}|\\*{3,}|_{3,})\\s*$")
+    var inCode = false
+    src.lines().forEachIndexed { idx, raw ->
+        if (idx > 0) append("\n")
+        if (raw.trimStart().startsWith("```")) {
+            inCode = !inCode
+            return@forEachIndexed
+        }
+        if (inCode) {
+            pushStyle(SpanStyle(fontFamily = FontFamily.Monospace))
+            append(raw)
+            pop()
+            return@forEachIndexed
+        }
+        if (ruleRe.matches(raw)) {
+            append("────────────")
+            return@forEachIndexed
+        }
+        val quote = quoteRe.find(raw)
+        if (quote != null) {
+            append("│ ")
+            appendInlineMd(quote.groupValues[1])
+            return@forEachIndexed
+        }
+        val heading = headingRe.find(raw)
+        if (heading != null) {
+            pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+            appendInlineMd(heading.groupValues[1])
+            pop()
+            return@forEachIndexed
+        }
+        val bullet = bulletRe.find(raw)
+        if (bullet != null) {
+            append("• ")
+            appendInlineMd(bullet.groupValues[1])
+        } else {
+            appendInlineMd(raw)
+        }
+    }
+}
+
+private val inlineMdRe = Regex(
+    "\\*\\*(.+?)\\*\\*" +            // 1: đậm
+    "|\\*(?!\\s)(.+?)\\*" +          // 2: nghiêng
+    "|`([^`]+)`" +                   // 3: code trong dòng
+    "|~~(.+?)~~" +                   // 4: gạch ngang
+    "|\\[([^\\]]+)\\]\\(([^)]+)\\)"  // 5,6: link [chữ](url)
+)
+
+private fun AnnotatedString.Builder.appendInlineMd(s: String) {
+    var last = 0
+    for (m in inlineMdRe.findAll(s)) {
+        append(s.substring(last, m.range.first))
+        when {
+            m.groups[1] != null -> {
+                pushStyle(SpanStyle(fontWeight = FontWeight.Bold)); append(m.groupValues[1]); pop()
+            }
+            m.groups[2] != null -> {
+                pushStyle(SpanStyle(fontStyle = FontStyle.Italic)); append(m.groupValues[2]); pop()
+            }
+            m.groups[3] != null -> {
+                pushStyle(SpanStyle(fontFamily = FontFamily.Monospace)); append(m.groupValues[3]); pop()
+            }
+            m.groups[4] != null -> {
+                pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)); append(m.groupValues[4]); pop()
+            }
+            m.groups[5] != null -> {
+                pushStyle(SpanStyle(color = Color(0xFF1976D2), textDecoration = TextDecoration.Underline))
+                append(m.groupValues[5]); pop()
+            }
+        }
+        last = m.range.last + 1
+    }
+    append(s.substring(last))
+}
+
 @Composable
 private fun AiBubble(m: AiMsg) {
     val isUser = m is AiMsg.User
@@ -841,7 +1029,10 @@ private fun AiBubble(m: AiMsg) {
             }
         }
         Surface(shape = RoundedCornerShape(16.dp), color = color) {
-            Text(text, modifier = Modifier.padding(12.dp))
+            Text(
+                if (m is AiMsg.Assistant) mdToAnnotated(text) else AnnotatedString(text),
+                modifier = Modifier.padding(12.dp)
+            )
         }
     }
 }
@@ -861,6 +1052,8 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
     var keyText by remember(provider.id) { mutableStateOf(AiPrefs.key(ctx, provider.id)) }
     var modelText by remember(provider.id) { mutableStateOf(AiPrefs.model(ctx, provider.id)) }
     var liveModels by remember(provider.id) { mutableStateOf<List<String>?>(null) }
+    var searchKeyText by remember { mutableStateOf(AiPrefs.searchKey(ctx)) }
+    var logOn by remember { mutableStateOf(AiPrefs.logEnabled(ctx)) }
     var loading by remember { mutableStateOf(false) }
 
     // Danh sách hiển thị: danh sách thật nếu đã tải, không thì danh sách gợi ý theo nhóm
@@ -948,6 +1141,25 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Lưu nhật ký chat lên Firebase")
+                        Text("Chỉ lưu nội dung hội thoại, không lưu API key hay nội dung tệp",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = logOn, onCheckedChange = { logOn = it })
+                }
+                OutlinedTextField(
+                    value = searchKeyText,
+                    onValueChange = { searchKeyText = it },
+                    label = { Text("Khoá Brave Search (tìm web)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                )
             }
         },
         confirmButton = {
@@ -955,6 +1167,8 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
                 AiPrefs.setProvider(ctx, provider.id)
                 AiPrefs.setKey(ctx, provider.id, keyText)
                 AiPrefs.setModel(ctx, provider.id, modelText)
+                AiPrefs.setSearchKey(ctx, searchKeyText)
+                AiPrefs.setLogEnabled(ctx, logOn)
                 onSaved(provider, modelText.trim())
             }) { Text("Lưu") }
         },
