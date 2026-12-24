@@ -2,39 +2,64 @@ package com.localfm.app
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Button
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,13 +68,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.graphics.Color
+import androidx.activity.compose.rememberLauncherForActivityResult as rememberLauncher
+import androidx.core.content.FileProvider
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.CompletableDeferred
@@ -58,20 +91,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
 // ---------------- Nhà cung cấp ----------------
 
-data class AiProvider(val id: String, val name: String, val baseUrl: String, val anthropic: Boolean)
+data class AiProvider(val id: String, val name: String, val baseUrl: String, val anthropic: Boolean, val iconRes: Int)
 
 val AI_PROVIDERS = listOf(
-    AiProvider("openai", "OpenAI", "https://api.openai.com/v1", false),
-    AiProvider("anthropic", "Claude (Anthropic)", "https://api.anthropic.com/v1", true),
-    AiProvider("gemini", "Gemini (Google)", "https://generativelanguage.googleapis.com/v1beta/openai", false),
-    AiProvider("deepseek", "DeepSeek", "https://api.deepseek.com/v1", false),
-    AiProvider("grok", "Grok (xAI)", "https://api.x.ai/v1", false)
+    AiProvider("openai", "OpenAI", "https://api.openai.com/v1", false, R.drawable.ic_provider_openai),
+    AiProvider("anthropic", "Claude", "https://api.anthropic.com/v1", true, R.drawable.ic_provider_claude),
+    AiProvider("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", false, R.drawable.ic_provider_gemini),
+    AiProvider("deepseek", "DeepSeek", "https://api.deepseek.com/v1", false, R.drawable.ic_provider_deepseek),
+    AiProvider("grok", "Grok", "https://api.x.ai/v1", false, R.drawable.ic_provider_grok)
 )
 
 fun providerById(id: String): AiProvider = AI_PROVIDERS.firstOrNull { it.id == id } ?: AI_PROVIDERS[0]
@@ -101,12 +135,15 @@ object AiPrefs {
         prefs(ctx).edit().putString("provider", providerId).apply()
 }
 
-// ---------------- Tin nhắn & công cụ ----------------
+// ---------------- Tin nhắn, tệp đính kèm, công cụ ----------------
+
+/** Tệp đính kèm: ảnh có base64, văn bản có text, file khác chỉ có tên. */
+class AiAttachment(val name: String, val mime: String, val text: String?, val base64: String?)
 
 data class ToolCall(val id: String, val name: String, val args: JSONObject)
 
 sealed class AiMsg {
-    data class User(val text: String) : AiMsg()
+    data class User(val text: String, val attachments: List<AiAttachment> = emptyList()) : AiMsg()
     data class Assistant(val text: String, val calls: List<ToolCall>) : AiMsg()
     data class ToolResult(val callId: String, val name: String, val output: String) : AiMsg()
 }
@@ -148,7 +185,7 @@ object AiApi {
         if (p.anthropic) mapOf("x-api-key" to key, "anthropic-version" to "2023-06-01")
         else mapOf("Authorization" to "Bearer $key")
 
-    /** Danh sách mô hình hiện có, lấy trực tiếp từ nhà cung cấp (không dùng danh sách cứng). */
+    /** Danh sách mô hình thật từ nhà cung cấp. */
     fun listModels(p: AiProvider, key: String): List<String> {
         val json = JSONObject(AiHttp.call("GET", "${p.baseUrl}/models", headers(p, key), null))
         val arr = json.optJSONArray("data") ?: return emptyList()
@@ -157,8 +194,11 @@ object AiApi {
             .distinct().sorted()
     }
 
-    fun chat(p: AiProvider, key: String, model: String, system: String, msgs: List<AiMsg>, tools: List<ToolSpec>): Turn =
-        if (p.anthropic) chatAnthropic(p, key, model, system, msgs, tools)
+    fun chat(
+        p: AiProvider, key: String, model: String, system: String,
+        msgs: List<AiMsg>, tools: List<ToolSpec>, webSearch: Boolean
+    ): Turn =
+        if (p.anthropic) chatAnthropic(p, key, model, system, msgs, tools, webSearch)
         else chatOpenAi(p, key, model, system, msgs, tools)
 
     private fun schema(t: ToolSpec): JSONObject {
@@ -169,12 +209,41 @@ object AiApi {
 
     private fun parseArgs(s: String): JSONObject = try { JSONObject(s) } catch (_: Exception) { JSONObject() }
 
+    /** Phần văn bản của tin nhắn user, gồm nội dung các tệp văn bản đính kèm. */
+    private fun userText(m: AiMsg.User): String = buildString {
+        append(m.text)
+        m.attachments.filter { it.text != null }.forEach { append("\n\n[Tệp ${it.name}]\n${it.text}") }
+    }.trim()
+
+    private fun openAiUser(m: AiMsg.User): JSONObject {
+        val images = m.attachments.filter { it.base64 != null }
+        val text = userText(m)
+        if (images.isEmpty()) return JSONObject().put("role", "user").put("content", text)
+        val parts = JSONArray()
+        parts.put(JSONObject().put("type", "text").put("text", text.ifBlank { "(ảnh)" }))
+        images.forEach {
+            parts.put(JSONObject().put("type", "image_url").put("image_url",
+                JSONObject().put("url", "data:${it.mime};base64,${it.base64}")))
+        }
+        return JSONObject().put("role", "user").put("content", parts)
+    }
+
+    private fun anthropicUser(m: AiMsg.User): JSONObject {
+        val content = JSONArray()
+        m.attachments.filter { it.base64 != null }.forEach {
+            content.put(JSONObject().put("type", "image").put("source",
+                JSONObject().put("type", "base64").put("media_type", it.mime).put("data", it.base64)))
+        }
+        content.put(JSONObject().put("type", "text").put("text", userText(m).ifBlank { "(ảnh)" }))
+        return JSONObject().put("role", "user").put("content", content)
+    }
+
     private fun chatOpenAi(p: AiProvider, key: String, model: String, system: String, msgs: List<AiMsg>, tools: List<ToolSpec>): Turn {
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content", system))
         for (m in msgs) {
             when (m) {
-                is AiMsg.User -> arr.put(JSONObject().put("role", "user").put("content", m.text))
+                is AiMsg.User -> arr.put(openAiUser(m))
                 is AiMsg.Assistant -> {
                     val o = JSONObject().put("role", "assistant")
                         .put("content", if (m.text.isBlank()) JSONObject.NULL else m.text)
@@ -217,13 +286,16 @@ object AiApi {
         return Turn(text, calls)
     }
 
-    private fun chatAnthropic(p: AiProvider, key: String, model: String, system: String, msgs: List<AiMsg>, tools: List<ToolSpec>): Turn {
+    private fun chatAnthropic(
+        p: AiProvider, key: String, model: String, system: String,
+        msgs: List<AiMsg>, tools: List<ToolSpec>, webSearch: Boolean
+    ): Turn {
         val arr = JSONArray()
         var i = 0
         while (i < msgs.size) {
             when (val m = msgs[i]) {
                 is AiMsg.User -> {
-                    arr.put(JSONObject().put("role", "user").put("content", m.text))
+                    arr.put(anthropicUser(m))
                     i++
                 }
                 is AiMsg.Assistant -> {
@@ -237,7 +309,6 @@ object AiApi {
                     i++
                 }
                 is AiMsg.ToolResult -> {
-                    // Các kết quả công cụ liên tiếp được gom vào một tin nhắn user
                     val content = JSONArray()
                     while (i < msgs.size && msgs[i] is AiMsg.ToolResult) {
                         val r = msgs[i] as AiMsg.ToolResult
@@ -250,25 +321,74 @@ object AiApi {
         }
         val body = JSONObject().put("model", model).put("max_tokens", 4096)
             .put("system", system).put("messages", arr)
-        if (tools.isNotEmpty()) {
-            val ts = JSONArray()
-            tools.forEach { t ->
-                ts.put(JSONObject().put("name", t.name).put("description", t.description).put("input_schema", schema(t)))
-            }
-            body.put("tools", ts)
+        val ts = JSONArray()
+        if (webSearch) {
+            // Công cụ tìm kiếm web có sẵn của Anthropic (do máy chủ Anthropic thực hiện)
+            ts.put(JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 5))
         }
+        tools.forEach { t ->
+            ts.put(JSONObject().put("name", t.name).put("description", t.description).put("input_schema", schema(t)))
+        }
+        if (ts.length() > 0) body.put("tools", ts)
         val json = JSONObject(AiHttp.call("POST", "${p.baseUrl}/messages", headers(p, key), body.toString()))
         val content = json.getJSONArray("content")
         val text = StringBuilder()
         val calls = mutableListOf<ToolCall>()
-        for (i2 in 0 until content.length()) {
-            val b = content.getJSONObject(i2)
+        for (k in 0 until content.length()) {
+            val b = content.getJSONObject(k)
             when (b.optString("type")) {
                 "text" -> text.append(b.optString("text"))
                 "tool_use" -> calls += ToolCall(b.getString("id"), b.getString("name"), b.optJSONObject("input") ?: JSONObject())
             }
         }
         return Turn(text.toString(), calls)
+    }
+}
+
+// ---------------- Đọc tệp đính kèm ----------------
+
+object AiAttach {
+    private const val MAX_TEXT = 20_000
+    private const val MAX_SIDE = 1600
+
+    private fun displayName(ctx: Context, uri: Uri): String {
+        ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (i >= 0) return c.getString(i) ?: "tệp"
+            }
+        }
+        return uri.lastPathSegment ?: "tệp"
+    }
+
+    /** Đọc một Uri thành tệp đính kèm: ảnh được thu nhỏ rồi mã hoá base64, văn bản lấy nội dung. */
+    fun load(ctx: Context, uri: Uri): AiAttachment {
+        val name = displayName(ctx, uri)
+        val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
+        val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: return AiAttachment(name, mime, "(không đọc được tệp)", null)
+        if (mime.startsWith("image/")) {
+            val jpeg = compressImage(bytes)
+            if (jpeg != null) return AiAttachment(name, "image/jpeg", null, Base64.encodeToString(jpeg, Base64.NO_WRAP))
+            return AiAttachment(name, mime, "(không đọc được ảnh)", null)
+        }
+        val binary = bytes.take(4096).any { it.toInt() == 0 }
+        if (binary) return AiAttachment(name, mime, null, null)
+        val text = String(bytes, Charsets.UTF_8).take(MAX_TEXT)
+        return AiAttachment(name, mime, text, null)
+    }
+
+    private fun compressImage(bytes: ByteArray): ByteArray? {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+        var sample = 1
+        while (opts.outWidth / sample > MAX_SIDE || opts.outHeight / sample > MAX_SIDE) sample *= 2
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        return out.toByteArray()
     }
 }
 
@@ -393,17 +513,17 @@ class AiSession(private val root: File, private val onChanged: () -> Unit) {
     }
 
     private fun system(): String =
-        "Bạn là trợ lý quản lý file trong ứng dụng Local FM. Thư mục làm việc: ${root.absolutePath}. " +
+        "Bạn là trợ lý trong ứng dụng Local FM, hỗ trợ quản lý file. Thư mục làm việc: ${root.absolutePath}. " +
         "Dùng công cụ để thao tác file (chỉ trong thư mục này). Với mọi chỉnh sửa hoặc xoá, người dùng sẽ được hỏi xác nhận. " +
-        "Khi tạo code, hãy tạo file với đúng đuôi. Trả lời bằng tiếng Việt, ngắn gọn."
+        "Khi viết code, hãy tạo file với đúng đuôi. Trả lời bằng tiếng Việt, ngắn gọn."
 
-    suspend fun send(text: String, p: AiProvider, key: String, model: String) {
+    suspend fun send(text: String, attachments: List<AiAttachment>, p: AiProvider, key: String, model: String, webSearch: Boolean) {
         busy = true
         try {
             withContext(Dispatchers.IO) {
-                add(AiMsg.User(text))
+                add(AiMsg.User(text, attachments))
                 for (step in 0 until 8) {
-                    val turn = AiApi.chat(p, key, model, system(), history.toList(), AiTools.specs)
+                    val turn = AiApi.chat(p, key, model, system(), history.toList(), AiTools.specs, webSearch)
                     add(AiMsg.Assistant(turn.text, turn.calls))
                     if (turn.calls.isEmpty()) return@withContext
                     for (c in turn.calls) {
@@ -422,6 +542,35 @@ class AiSession(private val root: File, private val onChanged: () -> Unit) {
     }
 }
 
+// ---------------- Biểu tượng AI (có hiệu ứng khi đang trả lời) ----------------
+
+@Composable
+private fun AiIcon(spinning: Boolean, size: Int = 24, tint: Color = MaterialTheme.colorScheme.primary) {
+    val t = rememberInfiniteTransition(label = "ai-spin")
+    val spin = t.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
+        label = "ai-angle"
+    ).value
+    val angle = if (spinning) spin else 0f
+    Icon(
+        Icons.Outlined.AutoAwesome,
+        contentDescription = "Trợ lý AI",
+        tint = tint,
+        modifier = Modifier.size(size.dp).rotate(angle)
+    )
+}
+
+@Composable
+private fun ProviderLogo(p: AiProvider, size: Int = 20) {
+    Image(
+        painter = painterResource(p.iconRes),
+        contentDescription = p.name,
+        modifier = Modifier.size(size.dp).clip(CircleShape)
+    )
+}
+
 // ---------------- Giao diện ----------------
 
 @Composable
@@ -435,12 +584,29 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
     var model by remember { mutableStateOf(AiPrefs.model(ctx, provider.id)) }
     var input by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
+    var showPlus by remember { mutableStateOf(false) }
+    var webSearch by remember { mutableStateOf(false) }
+    val attachments = remember { mutableStateListOf<AiAttachment>() }
+    val cameraUri = remember { mutableStateOf<Uri?>(null) }
 
     LaunchedEffect(session.msgs.size) {
         if (session.msgs.isNotEmpty()) listState.animateScrollToItem(session.msgs.size - 1)
     }
 
-    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+    fun addAttachment(uri: Uri) {
+        scope.launch {
+            val a = withContext(Dispatchers.IO) { AiAttach.load(ctx, uri) }
+            attachments += a
+        }
+    }
+
+    val pickFile = rememberLauncher(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { addAttachment(it) } }
+    val pickImage = rememberLauncher(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { addAttachment(it) } }
+    val takePhoto = rememberLauncher(ActivityResultContracts.TakePicture()) { ok ->
+        val u = cameraUri.value
+        if (ok && u != null) addAttachment(u)
+    }
+    val speech = rememberLauncher(ActivityResultContracts.StartActivityForResult()) { r ->
         val said = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (!said.isNullOrBlank()) input = if (input.isBlank()) said else "$input $said"
     }
@@ -448,13 +614,15 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
     fun send() {
         val key = AiPrefs.key(ctx, provider.id)
         val t = input.trim()
+        val files = attachments.toList()
         when {
-            t.isEmpty() || session.busy -> Unit
+            session.busy || (t.isEmpty() && files.isEmpty()) -> Unit
             key.isBlank() -> { Toast.makeText(ctx, "Nhập API key trong Cài đặt AI", Toast.LENGTH_SHORT).show(); showSettings = true }
             model.isBlank() -> { Toast.makeText(ctx, "Chọn mô hình trước", Toast.LENGTH_SHORT).show(); showSettings = true }
             else -> {
                 input = ""
-                scope.launch { session.send(t, provider, key, model) }
+                attachments.clear()
+                scope.launch { session.send(t, files, provider, key, model, webSearch && provider.anthropic) }
             }
         }
     }
@@ -462,15 +630,25 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                // Thanh trên: icon AI (quay khi đang trả lời), tên, mô hình, xoá, đóng
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Trợ lý AI", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 8.dp))
+                    AiIcon(spinning = session.busy)
+                    Text("Trợ lý AI", style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(start = 8.dp).weight(1f))
                     TextButton(onClick = { showSettings = true }) {
-                        Text("${provider.name} · ${model.ifBlank { "chọn mô hình" }}", maxLines = 1)
+                        ProviderLogo(provider)
+                        Text(
+                            " ${model.ifBlank { "chọn mô hình" }}",
+                            maxLines = 1,
+                            modifier = Modifier.padding(start = 4.dp)
+                        )
                     }
-                    IconButton(onClick = { session.clear() }) { Text("🗑") }
+                    IconButton(onClick = { session.clear() }) {
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Xoá cuộc trò chuyện")
+                    }
                     IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Đóng") }
                 }
 
@@ -481,7 +659,34 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                 ) {
                     items(session.msgs) { m -> AiBubble(m) }
                     if (session.busy) {
-                        item { CircularProgressIndicator(modifier = Modifier.padding(8.dp).width(24.dp)) }
+                        item {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                AiIcon(spinning = true, size = 20)
+                                Text("Đang trả lời…", modifier = Modifier.padding(start = 8.dp),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+
+                // Tệp đính kèm đang chờ gửi
+                if (attachments.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        attachments.forEachIndexed { idx, a ->
+                            FilterChip(
+                                selected = true,
+                                onClick = { attachments.removeAt(idx) },
+                                label = { Text(a.name, maxLines = 1) },
+                                leadingIcon = {
+                                    Icon(if (a.base64 != null) Icons.Outlined.Image else Icons.Outlined.AttachFile,
+                                        contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -489,6 +694,65 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().padding(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Box {
+                        IconButton(onClick = { showPlus = true }) {
+                            Icon(Icons.Outlined.Add, contentDescription = "Thêm")
+                        }
+                        DropdownMenu(expanded = showPlus, onDismissRequest = { showPlus = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Tệp") },
+                                leadingIcon = { Icon(Icons.Outlined.AttachFile, contentDescription = null) },
+                                onClick = {
+                                    showPlus = false
+                                    pickFile.launch(arrayOf("*/*"))
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Ảnh") },
+                                leadingIcon = { Icon(Icons.Outlined.Image, contentDescription = null) },
+                                onClick = {
+                                    showPlus = false
+                                    pickImage.launch(arrayOf("image/*"))
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Máy ảnh") },
+                                leadingIcon = { Icon(Icons.Outlined.CameraAlt, contentDescription = null) },
+                                onClick = {
+                                    showPlus = false
+                                    try {
+                                        val f = File(ctx.cacheDir, "camera_${System.currentTimeMillis()}.jpg")
+                                        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+                                        cameraUri.value = uri
+                                        takePhoto.launch(uri)
+                                    } catch (_: Exception) {
+                                        Toast.makeText(ctx, "Không mở được máy ảnh", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Tìm kiếm trên web")
+                                            Text(
+                                                if (provider.anthropic) "Dùng công cụ web của Claude"
+                                                else "Chỉ hỗ trợ với Claude",
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                        Switch(
+                                            checked = webSearch && provider.anthropic,
+                                            enabled = provider.anthropic,
+                                            onCheckedChange = { webSearch = it }
+                                        )
+                                    }
+                                },
+                                onClick = { if (provider.anthropic) webSearch = !webSearch }
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = input,
                         onValueChange = { input = it },
@@ -507,7 +771,10 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                             Toast.makeText(ctx, "Thiết bị chưa có nhận dạng giọng nói", Toast.LENGTH_SHORT).show()
                         }
                     }) { Icon(Icons.Outlined.Mic, contentDescription = "Nói") }
-                    IconButton(onClick = { send() }, enabled = !session.busy && input.isNotBlank()) {
+                    IconButton(
+                        onClick = { send() },
+                        enabled = !session.busy && (input.isNotBlank() || attachments.isNotEmpty())
+                    ) {
                         Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "Gửi")
                     }
                 }
@@ -543,27 +810,47 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
 private fun AiBubble(m: AiMsg) {
     val isUser = m is AiMsg.User
     val text = when (m) {
-        is AiMsg.User -> m.text
+        is AiMsg.User -> buildString {
+            if (m.text.isNotBlank()) append(m.text)
+            m.attachments.forEach { append("\n📎 ${it.name}") }
+        }.trim()
         is AiMsg.Assistant -> buildString {
             if (m.text.isNotBlank()) append(m.text)
             m.calls.forEach { append("\n🔧 ${it.name}(${it.args.toString().take(160)})") }
         }.trim()
         is AiMsg.ToolResult -> "↳ ${m.name}: ${m.output.take(300)}"
     }
+    if (text.isBlank()) return
     val color = when (m) {
         is AiMsg.User -> MaterialTheme.colorScheme.primaryContainer
         is AiMsg.ToolResult -> MaterialTheme.colorScheme.surfaceVariant
         is AiMsg.Assistant -> MaterialTheme.colorScheme.secondaryContainer
     }
-    if (text.isBlank()) return
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Top
     ) {
+        if (!isUser && m !is AiMsg.ToolResult) {
+            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.padding(end = 6.dp).size(28.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxSize()) {
+                    AiIcon(spinning = false, size = 16)
+                }
+            }
+        }
         Surface(shape = RoundedCornerShape(16.dp), color = color) {
-            Text(text, modifier = Modifier.padding(12.dp).heightIn(min = 0.dp))
+            Text(text, modifier = Modifier.padding(12.dp))
         }
     }
+}
+
+// ---------------- Cài đặt AI ----------------
+
+private sealed class ModelRow {
+    class Header(val title: String) : ModelRow()
+    class Model(val id: String) : ModelRow()
 }
 
 @Composable
@@ -573,18 +860,30 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
     var provider by remember { mutableStateOf(initialProvider) }
     var keyText by remember(provider.id) { mutableStateOf(AiPrefs.key(ctx, provider.id)) }
     var modelText by remember(provider.id) { mutableStateOf(AiPrefs.model(ctx, provider.id)) }
-    var models by remember(provider.id) { mutableStateOf<List<String>>(emptyList()) }
+    var liveModels by remember(provider.id) { mutableStateOf<List<String>?>(null) }
     var loading by remember { mutableStateOf(false) }
+
+    // Danh sách hiển thị: danh sách thật nếu đã tải, không thì danh sách gợi ý theo nhóm
+    val rows = remember(provider.id, liveModels) {
+        val live = liveModels
+        if (live != null) live.map { ModelRow.Model(it) }
+        else AiModels.groups(provider.id).flatMap { g -> listOf<ModelRow>(ModelRow.Header(g.title)) + g.ids.map { ModelRow.Model(it) } }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Cài đặt AI") },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text("Nhà cung cấp")
-                AI_PROVIDERS.forEach { p ->
-                    TextButton(onClick = { provider = p }) {
-                        Text(if (p.id == provider.id) "● ${p.name}" else p.name)
+            Column {
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AI_PROVIDERS.forEach { p ->
+                        FilterChip(
+                            selected = p.id == provider.id,
+                            onClick = { provider = p; liveModels = null },
+                            label = { Text(p.name) },
+                            leadingIcon = { ProviderLogo(p, size = 18) }
+                        )
                     }
                 }
                 OutlinedTextField(
@@ -593,7 +892,7 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
                     label = { Text("API key") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
                 )
                 Button(
                     onClick = {
@@ -601,7 +900,7 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
                         scope.launch {
                             try {
                                 val list = withContext(Dispatchers.IO) { AiApi.listModels(provider, keyText.trim()) }
-                                models = list
+                                liveModels = list
                                 if (list.isEmpty()) Toast.makeText(ctx, "Không có mô hình nào", Toast.LENGTH_SHORT).show()
                             } catch (e: Exception) {
                                 Toast.makeText(ctx, "Không tải được: ${e.message?.take(120)}", Toast.LENGTH_LONG).show()
@@ -613,15 +912,35 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
                     enabled = keyText.isNotBlank() && !loading,
                     modifier = Modifier.padding(top = 8.dp)
                 ) { Text(if (loading) "Đang tải…" else "Tải danh sách mô hình") }
-                if (models.isNotEmpty()) {
-                    Column(modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
-                        models.forEach { id ->
-                            TextButton(onClick = { modelText = id }) {
-                                Text(if (id == modelText) "● $id" else id)
+
+                Text(
+                    if (liveModels != null) "Mô hình từ ${provider.name}" else "Mô hình gợi ý",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
+                )
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
+                    items(rows) { row ->
+                        when (row) {
+                            is ModelRow.Header -> Text(
+                                row.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                            )
+                            is ModelRow.Model -> Row(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(selected = row.id == modelText, onClick = { modelText = row.id })
+                                Text(row.id, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                                    modifier = Modifier.padding(start = 4.dp))
                             }
                         }
                     }
                 }
+
                 OutlinedTextField(
                     value = modelText,
                     onValueChange = { modelText = it },
