@@ -87,6 +87,7 @@ import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -166,12 +167,16 @@ import kotlinx.coroutines.delay
  */
 class MainActivity : ComponentActivity() {
 
+    // File nhận từ app khác; cập nhật lại khi app đang mở và nhận intent mới (singleTop)
+    private val incomingFile = mutableStateOf<File?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        incomingFile.value = IncomingFiles.fromIntent(this, intent)
         setContent {
             val dark = remember { mutableStateOf(FmSettings.darkMode(this@MainActivity)) }
-            val incoming = remember { IncomingFiles.fromIntent(this@MainActivity, intent) }
+            val incoming = incomingFile.value
             LocalFileManagerTheme(darkTheme = dark.value) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     FileManagerApp(darkMode = dark.value, startFile = incoming, onDarkMode = {
@@ -181,6 +186,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        incomingFile.value = IncomingFiles.fromIntent(this, intent)
     }
 }
 
@@ -240,6 +251,15 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
     var selected by remember { mutableStateOf(setOf<String>()) }
     var selecting by remember { mutableStateOf(false) }
     var previewFile by remember { mutableStateOf<File?>(startFile) }
+    LaunchedEffect(startFile) {
+        if (startFile != null && ApkInstaller.isInstallable(startFile)) {
+            ApkInstaller.install(context, startFile)
+            previewFile = null
+        } else if (startFile != null) {
+            previewFile = startFile
+            FmSettings.addRecent(context, startFile.absolutePath)
+        }
+    }
     var htmlEdit by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
@@ -251,6 +271,7 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
     var hideSizes by remember { mutableStateOf(FmSettings.hideSizes(context)) }
     var showMore by remember { mutableStateOf(false) }
     var showGoogleAccount by remember { mutableStateOf(false) }
+    var showAi by remember { mutableStateOf(false) }
     var latestTag by remember { mutableStateOf<String?>(null) }
     var moreQuery by remember { mutableStateOf("") }
 
@@ -489,6 +510,9 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showAi = true }) {
+                        Icon(Icons.Outlined.AutoAwesome, contentDescription = "Trợ lý AI")
+                    }
                     IconButton(onClick = { showSortMenu = true }) {
                         Icon(Icons.Outlined.Sort, contentDescription = "Sắp xếp")
                     }
@@ -805,6 +829,13 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
         if (showMore) {
             latestTag = withContext(Dispatchers.IO) { AppUpdate.latestTag() }
         }
+    }
+    if (showAi) {
+        AiChatDialog(
+            root = currentDir,
+            onChanged = { refresh() },
+            onClose = { showAi = false }
+        )
     }
     if (showGoogleAccount) {
         GoogleAccountDialog(
@@ -2098,12 +2129,12 @@ private fun ShortcutRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         FilterChip(selected = current == "all", onClick = { onPick("all") }, label = { Text("Tất cả", style = MaterialTheme.typography.labelMedium) })
+        FilterChip(selected = current == "recent", onClick = { onPick("recent") }, label = { Text("Gần đây") })
         FilterChip(selected = current == "pic", onClick = onPictures, label = { Text("Ảnh") })
         FilterChip(selected = current == "dl", onClick = onDownload, label = { Text("Tải xuống") })
         FilterChip(selected = current == "docs", onClick = onDocs, label = { Text("Tài liệu") })
         FilterChip(selected = current == "dcim", onClick = onDcim, label = { Text("DCIM") })
         FilterChip(selected = current == "fav", onClick = { onPick("fav") }, label = { Text("Yêu thích") })
-        FilterChip(selected = current == "recent", onClick = { onPick("recent") }, label = { Text("Gần đây") })
     }
 }
 

@@ -58,6 +58,7 @@ fun CodeEditorDialog(file: File, onDismiss: () -> Unit) {
         )
     }
     var msg by remember { mutableStateOf("") }
+    val src = remember(file.absolutePath) { IncomingFiles.sourceUri(ctx, file) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -79,6 +80,20 @@ fun CodeEditorDialog(file: File, onDismiss: () -> Unit) {
                     modifier = Modifier.weight(1f).padding(start = 8.dp),
                     maxLines = 1
                 )
+                if (src != null) {
+                    TextButton(onClick = {
+                        try {
+                            ctx.contentResolver.openOutputStream(src, "wt")?.use {
+                                it.write(text.toByteArray(Charsets.UTF_8))
+                            } ?: throw java.io.IOException("no stream")
+                            file.writeText(text)
+                            Toast.makeText(ctx, "Đã lưu về nguồn", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        } catch (_: Exception) {
+                            msg = "Nguồn không cho ghi. Dùng Lưu để giữ bản sao."
+                        }
+                    }) { Text("Lưu về nguồn", color = Color.White) }
+                }
                 TextButton(onClick = onDismiss) { Text("Đóng", color = Color.White) }
                 TextButton(onClick = {
                     try {

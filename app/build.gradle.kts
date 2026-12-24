@@ -92,6 +92,8 @@ dependencies {
     // Giải nén 7z (chỉ đọc) và bộ giải nén LZMA cho 7z
     implementation("org.apache.commons:commons-compress:1.27.1")
     implementation("org.tukaani:xz:1.10")
+    // Lưu API key AI mã hoá
+    implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("com.google.android.gms:play-services-auth:21.2.0")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")

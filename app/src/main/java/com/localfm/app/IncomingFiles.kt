@@ -21,14 +21,25 @@ object IncomingFiles {
         }
         return try {
             val name = guessName(uri, mime)
-            val dest = File(ctx.cacheDir, "open_${System.currentTimeMillis()}_$name")
+            // Mỗi file nhận nằm trong thư mục open_<thời gian>/ để giữ đúng tên gốc
+            val folder = File(ctx.cacheDir, "open_${System.currentTimeMillis()}").apply { mkdirs() }
+            val dest = File(folder, name)
             ctx.contentResolver.openInputStream(uri)?.use { input ->
                 dest.outputStream().use { input.copyTo(it) }
             } ?: return null
+            // Ghi nhớ nguồn gốc để có thể "Lưu về nguồn"
+            File(dest.parentFile, dest.name + ".src").writeText(uri.toString())
             dest
         } catch (_: Exception) {
             null
         }
+    }
+
+    /** URI gốc của bản sao (null nếu file không được sao từ app khác). */
+    fun sourceUri(ctx: Context, copy: File): Uri? {
+        val src = File(copy.parentFile, copy.name + ".src")
+        if (!src.exists()) return null
+        return try { Uri.parse(src.readText()) } catch (_: Exception) { null }
     }
 
     private fun guessName(uri: Uri, mime: String?): String {
@@ -38,7 +49,9 @@ object IncomingFiles {
             mime?.contains("zip") == true -> "zip"
             mime?.contains("rar") == true -> "rar"
             mime?.contains("7z") == true -> "7z"
-            else -> "bin"
+            mime == "application/vnd.android.package-archive" -> "apk"
+            mime == "text/plain" -> "txt"
+            else -> mime?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) } ?: "bin"
         }
         return "incoming.$ext"
     }

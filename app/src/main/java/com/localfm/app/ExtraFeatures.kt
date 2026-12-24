@@ -176,7 +176,8 @@ object JunkCleaner {
             val sz = if (f.isFile) f.length() else 0
             if (f.deleteRecursively()) { bytes += sz; files++ }
         }
-        ctx.cacheDir.listFiles()?.forEach { eat(it) }
+        // Giữ lại bản sao file đang mở từ app khác (open_*)
+        ctx.cacheDir.listFiles()?.filter { !it.name.startsWith("open_") }?.forEach { eat(it) }
         ctx.codeCacheDir.listFiles()?.forEach { eat(it) }
         ctx.externalCacheDir?.listFiles()?.forEach { eat(it) }
         File(ctx.cacheDir, "tmp").deleteRecursively()
