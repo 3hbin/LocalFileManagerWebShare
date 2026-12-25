@@ -1067,7 +1067,7 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
         onDismissRequest = onDismiss,
         title = { Text("Cài đặt AI") },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AI_PROVIDERS.forEach { p ->
@@ -1111,8 +1111,8 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
                 )
-                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
-                    items(rows) { row ->
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    rows.forEach { row ->
                         when (row) {
                             is ModelRow.Header -> Text(
                                 row.title,
