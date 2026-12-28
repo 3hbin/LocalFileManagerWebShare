@@ -744,7 +744,7 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AiIcon(spinning = session.busy)
+                    if (session.busy) ExpressiveCircularProgress(modifier = Modifier.size(24.dp)) else AiIcon(spinning = false)
                     Text("Trợ lý AI", style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.padding(start = 8.dp).weight(1f))
                     TextButton(onClick = { showSettings = true }) {
@@ -770,7 +770,7 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                     if (session.busy) {
                         item {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                AiIcon(spinning = true, size = 20)
+                                ExpressiveCircularProgress(modifier = Modifier.size(24.dp))
                                 Text("Đang trả lời…", modifier = Modifier.padding(start = 8.dp),
                                     style = MaterialTheme.typography.bodySmall)
                             }
@@ -1107,7 +1107,12 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
                     },
                     enabled = keyText.isNotBlank() && !loading,
                     modifier = Modifier.padding(top = 8.dp)
-                ) { Text(if (loading) "Đang tải…" else "Tải danh sách mô hình") }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (loading) ExpressiveCircularProgress(modifier = Modifier.size(20.dp).padding(end = 8.dp))
+                        Text(if (loading) "Đang tải…" else "Tải danh sách mô hình")
+                    }
+                }
 
                 Text(
                     if (liveModels != null) "Mô hình từ ${provider.name}" else "Mô hình gợi ý",

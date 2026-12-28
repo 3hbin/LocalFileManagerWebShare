@@ -52,9 +52,18 @@ object ChatLog {
         record("Đã gửi tin thử, chờ kết quả…")
     }
 
+    /** Đã đăng nhập Firebase bằng tài khoản Google (không tính ẩn danh). */
+    fun isGoogleSignedIn(): Boolean =
+        FirebaseAuth.getInstance().currentUser?.providerData?.any { it.providerId == "google.com" } == true
+
     private fun write(sessionId: String, data: Map<String, Any>) {
         val auth = FirebaseAuth.getInstance()
         val db = FirebaseFirestore.getInstance()
+        val user = auth.currentUser
+        if (user == null || !isGoogleSignedIn()) {
+            record("Chưa đăng nhập Google, không ghi được nhật ký")
+            return
+        }
 
         fun doWrite(uid: String) {
             val chat = db.collection("chats").document(sessionId)
@@ -66,13 +75,6 @@ object ChatLog {
                 .addOnFailureListener { record("Ghi tin lỗi: ${it.message}") }
         }
 
-        val user = auth.currentUser
-        if (user != null) {
-            doWrite(user.uid)
-        } else {
-            auth.signInAnonymously()
-                .addOnSuccessListener { r -> r.user?.uid?.let { doWrite(it) } }
-                .addOnFailureListener { record("Đăng nhập ẩn danh lỗi: ${it.message}") }
-        }
+        doWrite(user.uid)
     }
 }

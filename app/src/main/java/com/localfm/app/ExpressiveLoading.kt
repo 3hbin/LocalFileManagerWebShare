@@ -1,5 +1,7 @@
 package com.localfm.app
 
+import kotlin.math.abs
+import kotlin.math.floor
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -76,7 +78,10 @@ fun ExpressiveLinearProgress(
     }
 }
 
-/** Vòng tròn gợn sóng xoay. Kích thước lấy từ [modifier] (mặc định 40 dp). */
+/**
+ * Loading kiểu Material You: khối tròn biến đổi liên tục giữa các hình và xoay.
+ * Kích thước lấy từ [modifier] (mặc định 40 dp). Khi có [progress] (0..1) thì hiện vòng tiến độ.
+ */
 @Composable
 fun ExpressiveCircularProgress(
     modifier: Modifier = Modifier.size(40.dp),
@@ -84,36 +89,83 @@ fun ExpressiveCircularProgress(
     color: Color = MaterialTheme.colorScheme.primary,
     strokeWidth: Dp = 4.dp
 ) {
-    val transition = rememberInfiniteTransition(label = "wavy-circular")
+    if (progress >= 0f) {
+        ExpressiveProgressArc(progress, modifier, color, strokeWidth)
+        return
+    }
+    val transition = rememberInfiniteTransition(label = "morph-loader")
     val rot by transition.animateFloat(
         initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing)),
-        label = "rot"
-    )
-    val wobble by transition.animateFloat(
-        initialValue = 0f,
         targetValue = TWO_PI_F,
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
-        label = "wobble"
+        animationSpec = infiniteRepeatable(tween(4000, easing = LinearEasing)),
+        label = "morph-rot"
+    )
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = MORPH_SHAPES.size.toFloat(),
+        animationSpec = infiniteRepeatable(tween(1800 * MORPH_SHAPES.size, easing = LinearEasing)),
+        label = "morph-phase"
     )
     Canvas(modifier.defaultMinSize(24.dp, 24.dp)) {
+        val n = MORPH_SHAPES.size
+        val base = floor(phase).toInt() % n
+        val frac = phase - floor(phase)
+        // Giữ hình 1 nửa chu kỳ, rồi chuyển sang hình kế tiếp nửa còn lại (mượt, có easing)
+        val k = ((frac - 0.5f) / 0.5f).coerceIn(0f, 1f)
+        val blend = k * k * (3f - 2f * k)
+        val a = MORPH_SHAPES[base]
+        val b = MORPH_SHAPES[(base + 1) % n]
+        val r = (minOf(size.width, size.height) / 2f) * 0.78f
+        val steps = 180
+        val path = Path()
+        for (i in 0..steps) {
+            val t = i.toFloat() / steps * TWO_PI_F
+            val rr = r * (a(t) * (1f - blend) + b(t) * blend)
+            val x = center.x + rr * cos(t + rot)
+            val y = center.y + rr * sin(t + rot)
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        drawPath(path, color)
+    }
+}
+
+@Composable
+private fun ExpressiveProgressArc(progress: Float, modifier: Modifier, color: Color, strokeWidth: Dp) {
+    Canvas(modifier.defaultMinSize(24.dp, 24.dp)) {
         val r = (minOf(size.width, size.height) / 2f) * 0.70f
-        val amp = r * 0.12f
         val steps = 160
-        val indeterminate = progress < 0f
-        val last = if (indeterminate) steps else (steps * progress.coerceIn(0f, 1f)).toInt()
+        val last = (steps * progress.coerceIn(0f, 1f)).toInt()
         val path = Path()
         for (i in 0..last) {
             val t = i.toFloat() / steps * TWO_PI_F
-            val rr = r + amp * sin(7f * t + wobble)
-            val x = center.x + rr * cos(t)
-            val y = center.y + rr * sin(t)
+            val x = center.x + r * cos(t)
+            val y = center.y + r * sin(t)
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
-        if (indeterminate) path.close()
-        rotate(if (indeterminate) rot else -90f) {
+        rotate(-90f) {
             drawPath(path, color, style = Stroke(width = strokeWidth.toPx(), cap = StrokeCap.Round))
         }
     }
 }
+
+/** Các hình mà loading biến đổi qua lại: tròn, vuông bo, ngũ giác, cookie, tia, lục giác. */
+private fun morphPolygon(n: Int): (Float) -> Float = { t ->
+    val sector = TWO_PI_F / n
+    val a = ((t % sector) + sector) % sector - sector / 2f
+    val poly = cos(sector / 2f) / cos(a)
+    0.55f * poly + 0.45f
+}
+
+private fun morphCookie(t: Float): Float = 0.85f + 0.15f * cos(9f * t)
+
+private fun morphBurst(t: Float): Float = 0.75f + 0.25f * abs(cos(4f * t))
+
+private val MORPH_SHAPES: List<(Float) -> Float> = listOf(
+    { _: Float -> 1f },
+    morphPolygon(4),
+    morphPolygon(5),
+    ::morphCookie,
+    ::morphBurst,
+    morphPolygon(6)
+)

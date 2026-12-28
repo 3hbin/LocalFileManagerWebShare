@@ -173,6 +173,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val wid = resources.getIdentifier("default_web_client_id", "string", packageName)
+        if (wid != 0) DriveSync.webClientId = getString(wid)
         incomingFile.value = IncomingFiles.fromIntent(this, intent)
         setContent {
             val dark = remember { mutableStateOf(FmSettings.darkMode(this@MainActivity)) }
@@ -272,6 +274,8 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
     var showMore by remember { mutableStateOf(false) }
     var showGoogleAccount by remember { mutableStateOf(false) }
     var showAi by remember { mutableStateOf(false) }
+    var showAiLogin by remember { mutableStateOf(false) }
+    var pendingAi by remember { mutableStateOf(false) }
     var latestTag by remember { mutableStateOf<String?>(null) }
     var moreQuery by remember { mutableStateOf("") }
 
@@ -345,6 +349,21 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
         val task = com.google.android.gms.auth.api.signin.GoogleSignIn.getSignedInAccountFromIntent(res.data)
         if (task.isSuccessful) {
             val acc = task.result
+            val idToken = acc?.idToken
+            if (!idToken.isNullOrBlank()) {
+                com.google.firebase.auth.FirebaseAuth.getInstance()
+                    .signInWithCredential(com.google.firebase.auth.GoogleAuthProvider.getCredential(idToken, null))
+                    .addOnSuccessListener {
+                        if (pendingAi) {
+                            pendingAi = false
+                            showAi = true
+                        }
+                    }
+                    .addOnFailureListener { toast(context, "Firebase đăng nhập lỗi: ${it.message?.take(120)}") }
+            } else {
+                pendingAi = false
+                toast(context, "Thiếu web client ID: kiểm tra google-services.json")
+            }
             val email = acc?.email.orEmpty()
             val name = acc?.displayName.orEmpty()
             if (email.isNotBlank()) {
@@ -510,7 +529,9 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showAi = true }) {
+                    IconButton(onClick = {
+                        if (ChatLog.isGoogleSignedIn()) showAi = true else showAiLogin = true
+                    }) {
                         Icon(Icons.Outlined.AutoAwesome, contentDescription = "Trợ lý AI")
                     }
                     IconButton(onClick = { showSortMenu = true }) {
@@ -830,6 +851,29 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
             latestTag = withContext(Dispatchers.IO) { AppUpdate.latestTag() }
         }
     }
+    if (showAiLogin) {
+        AlertDialog(
+            onDismissRequest = { showAiLogin = false },
+            title = { Text("Đăng nhập Google") },
+            text = { Text("Trợ lý AI cần đăng nhập Google. Nhật ký chat sẽ được lưu theo tài khoản này.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showAiLogin = false
+                    pendingAi = true
+                    try {
+                        val client = com.google.android.gms.auth.api.signin.GoogleSignIn.getClient(
+                            context, DriveSync.signInOptions())
+                        googleSignLauncher.launch(client.signInIntent)
+                    } catch (_: Exception) {
+                        pendingAi = false
+                        toast(context, "Không mở được đăng nhập Google")
+                    }
+                }) { Text("Đăng nhập") }
+            },
+            dismissButton = { TextButton(onClick = { showAiLogin = false }) { Text("Huỷ") } }
+        )
+    }
+
     if (showAi) {
         AiChatDialog(
             root = currentDir,
@@ -851,6 +895,7 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
                 }
             },
             onSignOut = {
+                com.google.firebase.auth.FirebaseAuth.getInstance().signOut()
                 com.google.android.gms.auth.api.signin.GoogleSignIn.getClient(
                     context, DriveSync.signInOptions()).signOut()
                     .addOnCompleteListener {

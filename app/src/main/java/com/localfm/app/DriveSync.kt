@@ -18,10 +18,14 @@ object DriveSync {
     private const val FILES = "https://www.googleapis.com/drive/v3/files"
     private const val UPLOAD = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart"
 
+    /** Web client ID (từ google-services.json), cần để đổi sang đăng nhập Firebase. Gán trong MainActivity. */
+    var webClientId: String? = null
+
     fun signInOptions(): GoogleSignInOptions =
         GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail()
             .requestProfile()
+            .apply { webClientId?.let { requestIdToken(it) } }
             .build()
 
     fun signInOptionsDrive(): GoogleSignInOptions =
@@ -29,6 +33,7 @@ object DriveSync {
             .requestEmail()
             .requestProfile()
             .requestScopes(Scope(SCOPE))
+            .apply { webClientId?.let { requestIdToken(it) } }
             .build()
 
     data class Remote(val id: String, val name: String)
