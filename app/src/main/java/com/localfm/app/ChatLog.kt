@@ -56,6 +56,43 @@ object ChatLog {
     fun isGoogleSignedIn(): Boolean =
         FirebaseAuth.getInstance().currentUser?.providerData?.any { it.providerId == "google.com" } == true
 
+    /** Xoá toàn bộ nhật ký (chats và tin nhắn) của tài khoản Google đang đăng nhập. */
+    fun deleteMyLogs(onDone: (String) -> Unit) {
+        val user = FirebaseAuth.getInstance().currentUser
+        if (user == null || !isGoogleSignedIn()) {
+            onDone("Chưa đăng nhập Google")
+            return
+        }
+        val db = FirebaseFirestore.getInstance()
+        db.collection("chats").whereEqualTo("uid", user.uid).get()
+            .addOnSuccessListener { chats ->
+                if (chats.isEmpty) {
+                    onDone("Không có nhật ký nào")
+                    return@addOnSuccessListener
+                }
+                var left = chats.size()
+                var ok = 0
+                var fail = 0
+                fun finish() {
+                    left--
+                    if (left == 0) onDone("Đã xoá $ok cuộc trò chuyện" + if (fail > 0) ", lỗi $fail" else "")
+                }
+                chats.documents.forEach { chat ->
+                    chat.reference.collection("messages").get()
+                        .addOnSuccessListener { msgs ->
+                            val batch = db.batch()
+                            msgs.documents.forEach { batch.delete(it.reference) }
+                            batch.delete(chat.reference)
+                            batch.commit()
+                                .addOnSuccessListener { ok++; finish() }
+                                .addOnFailureListener { fail++; finish() }
+                        }
+                        .addOnFailureListener { fail++; finish() }
+                }
+            }
+            .addOnFailureListener { onDone("Lỗi: ${it.message?.take(120)}") }
+    }
+
     private fun write(sessionId: String, data: Map<String, Any>) {
         val auth = FirebaseAuth.getInstance()
         val db = FirebaseFirestore.getInstance()

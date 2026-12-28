@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -161,7 +162,8 @@ sealed class AiMsg {
     data class User(
         val text: String,
         val attachments: List<AiAttachment> = emptyList(),
-        val webContext: String? = null
+        val webContext: String? = null,
+        val webLabel: String? = null
     ) : AiMsg()
     data class Assistant(val text: String, val calls: List<ToolCall>) : AiMsg()
     data class ToolResult(val callId: String, val name: String, val output: String) : AiMsg()
@@ -651,12 +653,19 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
         try {
             withContext(Dispatchers.IO) {
                 var webCtx: String? = null
+                var webLabel: String? = when {
+                    webSearch && p.anthropic -> "🌐 Tìm web: Claude"
+                    !webSearch -> "⚪ Tìm web: tắt"
+                    else -> null
+                }
                 if (webSearch && !p.anthropic) {
                     val q = text.ifBlank { attachments.joinToString(" ") { it.name } }
                     val hits = WebSearch.search(searchKey, q)
                     webCtx = if (hits.isEmpty()) "(Không tìm thấy kết quả nào)" else WebSearch.format(hits)
+                    webLabel = if (hits.isEmpty()) "🌐 Tìm web: Tavily, không có kết quả"
+                               else "🌐 Tìm web: Tavily, ${hits.size} kết quả"
                 }
-                add(AiMsg.User(text, attachments, webCtx))
+                add(AiMsg.User(text, attachments, webCtx, webLabel))
                 for (step in 0 until 8) {
                     // Claude dùng công cụ web gốc; các mô hình khác dùng kết quả Tavily ở trên
                     val turn = AiApi.chat(p, key, model, system(), history.toList(), AiTools.specs, webSearch && p.anthropic)
@@ -682,7 +691,7 @@ private fun JSONObject.strOrNull(k: String): String? = if (isNull(k)) null else 
 
 /** Ảnh không lưu nội dung (chỉ giữ tên), để file lịch sử nhỏ. */
 private fun aiMsgToJson(m: AiMsg): JSONObject = when (m) {
-    is AiMsg.User -> JSONObject().put("t", "u").put("text", m.text).put("files", JSONArray().apply {
+    is AiMsg.User -> JSONObject().put("t", "u").put("text", m.text).put("wl", m.webLabel ?: JSONObject.NULL).put("files", JSONArray().apply {
         m.attachments.forEach { a ->
             put(JSONObject().put("name", a.name).put("mime", a.mime)
                 .put("text", a.text ?: JSONObject.NULL))
@@ -706,7 +715,7 @@ private fun aiMsgFromJson(o: JSONObject): AiMsg = when (o.optString("t")) {
             val f = files.getJSONObject(i)
             AiAttachment(f.optString("name"), f.optString("mime"), f.strOrNull("text"), null)
         }
-        AiMsg.User(o.optString("text"), atts)
+        AiMsg.User(o.optString("text"), atts, null, o.strOrNull("wl"))
     }
     "a" -> {
         val arr = o.optJSONArray("calls") ?: JSONArray()
@@ -764,6 +773,8 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
     var input by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
     var showPlus by remember { mutableStateOf(false) }
+    var chatMenu by remember { mutableStateOf(false) }
+    var confirmDeleteLogs by remember { mutableStateOf(false) }
     var webSearch by remember { mutableStateOf(false) }
     val attachments = remember { mutableStateListOf<AiAttachment>() }
     val cameraUri = remember { mutableStateOf<Uri?>(null) }
@@ -831,8 +842,26 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                             modifier = Modifier.padding(start = 4.dp)
                         )
                     }
-                    IconButton(onClick = { session.clear() }) {
-                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Xoá cuộc trò chuyện")
+                    Box {
+                        IconButton(onClick = { chatMenu = true }) {
+                            Icon(Icons.Default.Menu, contentDescription = "Menu chat")
+                        }
+                        DropdownMenu(expanded = chatMenu, onDismissRequest = { chatMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Chat mới (xoá cuộc này)") },
+                                onClick = {
+                                    chatMenu = false
+                                    session.clear()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Xoá nhật ký Firebase") },
+                                onClick = {
+                                    chatMenu = false
+                                    confirmDeleteLogs = true
+                                }
+                            )
+                        }
                     }
                     IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Đóng") }
                 }
@@ -966,6 +995,21 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
         }
     }
 
+    if (confirmDeleteLogs) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteLogs = false },
+            title = { Text("Xoá nhật ký Firebase?") },
+            text = { Text("Toàn bộ nhật ký chat đã ghi lên Firestore của tài khoản này sẽ bị xoá. Không khôi phục được.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteLogs = false
+                    ChatLog.deleteMyLogs { msg -> Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show() }
+                }) { Text("Xoá") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteLogs = false }) { Text("Huỷ") } }
+        )
+    }
+
     // Hỏi xác nhận khi AI muốn sửa hoặc xoá
     session.pending?.let { p ->
         AlertDialog(
@@ -1078,6 +1122,7 @@ private fun AiBubble(m: AiMsg) {
         is AiMsg.User -> buildString {
             if (m.text.isNotBlank()) append(m.text)
             m.attachments.forEach { append("\n📎 ${it.name}") }
+            m.webLabel?.let { append("\n$it") }
         }.trim()
         is AiMsg.Assistant -> buildString {
             if (m.text.isNotBlank()) append(m.text)
