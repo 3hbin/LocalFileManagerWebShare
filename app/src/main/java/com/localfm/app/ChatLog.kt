@@ -5,13 +5,33 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 
 /**
  * Ghi nhật ký chat lên Firestore: chats/{phiên}/messages/{tin}.
  * Chỉ ghi nội dung hội thoại (không ghi khoá API, nội dung tệp hay kết quả tìm web).
+ * Kết quả ghi (thành công/lỗi) được lưu trong bộ nhớ để xem trong app.
  */
 object ChatLog {
     private const val TAG = "ChatLog"
+    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    private val lines = ArrayList<String>()
+
+    @Synchronized
+    private fun record(s: String) {
+        lines.add(0, "${timeFmt.format(Date())}  $s")
+        while (lines.size > 100) lines.removeAt(lines.size - 1)
+        Log.i(TAG, s)
+    }
+
+    @Synchronized
+    fun recent(): List<String> = lines.toList()
+
+    @Synchronized
+    fun clearLog() = lines.clear()
 
     fun append(sessionId: String, providerId: String, model: String, m: AiMsg) {
         val data: Map<String, Any> = when (m) {
@@ -22,9 +42,14 @@ object ChatLog {
         try {
             write(sessionId, data + mapOf("provider" to providerId, "model" to model))
         } catch (e: Exception) {
-            // Thiếu google-services.json hoặc chưa bật Firebase: bỏ qua, không làm hỏng chat
-            Log.w(TAG, "Không ghi được nhật ký: ${e.message}")
+            record("LỖI khởi tạo Firebase: ${e.message}")
         }
+    }
+
+    /** Gửi thử một tin nhắn để kiểm tra kết nối Firebase (không phụ thuộc công tắc). */
+    fun test() {
+        append(UUID.randomUUID().toString(), "test", "test", AiMsg.User("Tin thử nghiệm từ Local FM"))
+        record("Đã gửi tin thử, chờ kết quả…")
     }
 
     private fun write(sessionId: String, data: Map<String, Any>) {
@@ -34,16 +59,20 @@ object ChatLog {
         fun doWrite(uid: String) {
             val chat = db.collection("chats").document(sessionId)
             chat.set(mapOf("uid" to uid, "updatedAt" to FieldValue.serverTimestamp()), SetOptions.merge())
-            chat.collection("messages").add(data + mapOf("uid" to uid, "at" to FieldValue.serverTimestamp()))
+                .addOnFailureListener { record("Ghi phiên lỗi: ${it.message}") }
+            chat.collection("messages")
+                .add(data + mapOf("uid" to uid, "at" to FieldValue.serverTimestamp()))
+                .addOnSuccessListener { record("Đã ghi tin (${data["role"]})") }
+                .addOnFailureListener { record("Ghi tin lỗi: ${it.message}") }
         }
 
         val user = auth.currentUser
         if (user != null) {
             doWrite(user.uid)
         } else {
-            auth.signInAnonymously().addOnSuccessListener { r ->
-                r.user?.uid?.let { doWrite(it) }
-            }
+            auth.signInAnonymously()
+                .addOnSuccessListener { r -> r.user?.uid?.let { doWrite(it) } }
+                .addOnFailureListener { record("Đăng nhập ẩn danh lỗi: ${it.message}") }
         }
     }
 }

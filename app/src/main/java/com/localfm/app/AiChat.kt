@@ -1055,6 +1055,8 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
     var liveModels by remember(provider.id) { mutableStateOf<List<String>?>(null) }
     var searchKeyText by remember { mutableStateOf(AiPrefs.searchKey(ctx)) }
     var logOn by remember { mutableStateOf(AiPrefs.logEnabled(ctx)) }
+    var showLog by remember { mutableStateOf(false) }
+    var logLines by remember { mutableStateOf<List<String>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
 
     // Danh sách hiển thị: danh sách thật nếu đã tải, không thì danh sách gợi ý theo nhóm
@@ -1153,6 +1155,7 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
                     }
                     Switch(checked = logOn, onCheckedChange = { logOn = it })
                 }
+                TextButton(onClick = { logLines = ChatLog.recent(); showLog = true }) { Text("Xem nhật ký ghi Firebase") }
                 OutlinedTextField(
                     value = searchKeyText,
                     onValueChange = { searchKeyText = it },
@@ -1175,4 +1178,41 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Huỷ") } }
     )
+
+    if (showLog) {
+        AlertDialog(
+            onDismissRequest = { showLog = false },
+            title = { Text("Nhật ký ghi Firebase") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text("Công tắc nhật ký: ${if (logOn) "BẬT" else "TẮT (bật rồi bấm Lưu)"}",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (logLines.isEmpty()) {
+                        Text("Chưa có ghi nhận nào. Bấm \"Gửi thử\" để kiểm tra.",
+                            modifier = Modifier.padding(top = 8.dp))
+                    }
+                    logLines.forEach { line ->
+                        Text(line, style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(vertical = 2.dp))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    ChatLog.test()
+                    scope.launch {
+                        kotlinx.coroutines.delay(2500)
+                        logLines = ChatLog.recent()
+                    }
+                }) { Text("Gửi thử") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { logLines = ChatLog.recent() }) { Text("Làm mới") }
+                    TextButton(onClick = { ChatLog.clearLog(); logLines = emptyList() }) { Text("Xoá") }
+                    TextButton(onClick = { showLog = false }) { Text("Đóng") }
+                }
+            }
+        )
+    }
 }
