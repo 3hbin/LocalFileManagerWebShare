@@ -393,33 +393,35 @@ object AiApi {
     }
 }
 
-// ---------------- Tìm kiếm web (Brave Search, dùng cho mọi mô hình) ----------------
+// ---------------- Tìm kiếm web (Tavily, dùng cho mọi mô hình) ----------------
 
 object WebSearch {
     class Hit(val title: String, val url: String, val desc: String)
 
+    /** Tìm web bằng Tavily (API key dạng tvly-...). */
     fun search(key: String, query: String): List<Hit> {
-        val q = java.net.URLEncoder.encode(query.take(300), "UTF-8")
-        val c = (URL("https://api.search.brave.com/res/v1/web/search?q=$q&count=5")
-            .openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
+        val body = JSONObject()
+            .put("query", query.take(300))
+            .put("max_results", 5)
+            .put("search_depth", "basic")
+            .toString()
+        val c = (URL("https://api.tavily.com/search").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
             connectTimeout = 20_000
             readTimeout = 30_000
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("X-Subscription-Token", key)
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Authorization", "Bearer $key")
+            outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
         }
         val code = c.responseCode
-        val body = (if (code in 200..299) c.inputStream else c.errorStream)
+        val text = (if (code in 200..299) c.inputStream else c.errorStream)
             ?.bufferedReader()?.use { it.readText() }.orEmpty()
-        if (code !in 200..299) throw IllegalStateException("Tìm kiếm web lỗi HTTP $code: ${body.take(200)}")
-        val arr = JSONObject(body).optJSONObject("web")?.optJSONArray("results") ?: return emptyList()
+        if (code !in 200..299) throw IllegalStateException("Tìm kiếm web lỗi HTTP $code: ${text.take(200)}")
+        val arr = JSONObject(text).optJSONArray("results") ?: return emptyList()
         return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            Hit(
-                o.optString("title").replace(Regex("<[^>]+>"), ""),
-                o.optString("url"),
-                o.optString("description").replace(Regex("<[^>]+>"), "")
-            )
+            Hit(o.optString("title"), o.optString("url"), o.optString("content"))
         }
     }
 
@@ -656,7 +658,7 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
                 }
                 add(AiMsg.User(text, attachments, webCtx))
                 for (step in 0 until 8) {
-                    // Claude dùng công cụ web gốc; các mô hình khác dùng kết quả Brave ở trên
+                    // Claude dùng công cụ web gốc; các mô hình khác dùng kết quả Tavily ở trên
                     val turn = AiApi.chat(p, key, model, system(), history.toList(), AiTools.specs, webSearch && p.anthropic)
                     add(AiMsg.Assistant(turn.text, turn.calls))
                     if (turn.calls.isEmpty()) return@withContext
@@ -795,7 +797,7 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
         when {
             session.busy || (t.isEmpty() && files.isEmpty()) -> Unit
             webSearch && !provider.anthropic && AiPrefs.searchKey(ctx).isBlank() -> {
-                Toast.makeText(ctx, "Nhập khoá Brave Search trong Cài đặt AI", Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, "Nhập khoá Tavily trong Cài đặt AI", Toast.LENGTH_SHORT).show()
                 showSettings = true
             }
             key.isBlank() -> { Toast.makeText(ctx, "Nhập API key trong Cài đặt AI", Toast.LENGTH_SHORT).show(); showSettings = true }
@@ -921,7 +923,7 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                                             Text("Tìm kiếm trên web")
                                             Text(
                                                 if (provider.anthropic) "Dùng công cụ web của Claude"
-                                                else "Tìm bằng Brave Search",
+                                                else "Tìm bằng Tavily",
                                                 style = MaterialTheme.typography.bodySmall
                                             )
                                         }
@@ -1238,7 +1240,7 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
                 OutlinedTextField(
                     value = searchKeyText,
                     onValueChange = { searchKeyText = it },
-                    label = { Text("Khoá Brave Search (tìm web)") },
+                    label = { Text("Khoá Tavily (tìm web)") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
