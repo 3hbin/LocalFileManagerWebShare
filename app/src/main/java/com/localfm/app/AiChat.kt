@@ -570,7 +570,7 @@ object AiTools {
 
 // ---------------- Phiên chat & vòng lặp công cụ ----------------
 
-class AiSession(private val root: File, private val onChanged: () -> Unit) {
+class AiSession(private val root: File, private val onChanged: () -> Unit, private val store: File? = null) {
     class Pending(val title: String, val detail: String, val answer: CompletableDeferred<Boolean>)
 
     val msgs = mutableStateListOf<AiMsg>()
@@ -584,8 +584,38 @@ class AiSession(private val root: File, private val onChanged: () -> Unit) {
     private var logProvider = ""
     private var logModel = ""
 
+    init { loadFromStore() }
+
+    private fun loadFromStore() {
+        val f = store ?: return
+        if (!f.exists()) return
+        try {
+            val o = JSONObject(f.readText())
+            sessionId = o.optString("sid", sessionId)
+            val arr = o.optJSONArray("msgs") ?: return
+            for (i in 0 until arr.length()) {
+                val m = aiMsgFromJson(arr.getJSONObject(i))
+                history += m
+                msgs += m
+            }
+        } catch (_: Exception) {
+            // File hỏng: bỏ qua, bắt đầu cuộc trò chuyện mới
+        }
+    }
+
+    private fun saveToStore() {
+        val f = store ?: return
+        try {
+            val arr = JSONArray()
+            history.forEach { arr.put(aiMsgToJson(it)) }
+            f.writeText(JSONObject().put("sid", sessionId).put("msgs", arr).toString())
+        } catch (_: Exception) {
+        }
+    }
+
     private suspend fun add(m: AiMsg) {
         history += m
+        saveToStore()
         if (logOn) ChatLog.append(sessionId, logProvider, logModel, m)
         withContext(Dispatchers.Main) { msgs += m }
     }
@@ -600,6 +630,7 @@ class AiSession(private val root: File, private val onChanged: () -> Unit) {
         history.clear()
         msgs.clear()
         sessionId = java.util.UUID.randomUUID().toString()
+        store?.delete()
     }
 
     private fun system(): String =
@@ -645,6 +676,49 @@ class AiSession(private val root: File, private val onChanged: () -> Unit) {
     }
 }
 
+private fun JSONObject.strOrNull(k: String): String? = if (isNull(k)) null else optString(k)
+
+/** Ảnh không lưu nội dung (chỉ giữ tên), để file lịch sử nhỏ. */
+private fun aiMsgToJson(m: AiMsg): JSONObject = when (m) {
+    is AiMsg.User -> JSONObject().put("t", "u").put("text", m.text).put("files", JSONArray().apply {
+        m.attachments.forEach { a ->
+            put(JSONObject().put("name", a.name).put("mime", a.mime)
+                .put("text", a.text ?: JSONObject.NULL))
+        }
+    })
+    is AiMsg.Assistant -> JSONObject().put("t", "a").put("text", m.text).put("calls", JSONArray().apply {
+        m.calls.forEach { c ->
+            // Giữ nguyên object gốc (có thought_signature của Gemini)
+            put(JSONObject().put("id", c.id).put("name", c.name).put("args", c.args.toString())
+                .put("raw", c.raw?.toString() ?: JSONObject.NULL))
+        }
+    })
+    is AiMsg.ToolResult -> JSONObject().put("t", "r").put("id", m.callId)
+        .put("name", m.name).put("output", m.output)
+}
+
+private fun aiMsgFromJson(o: JSONObject): AiMsg = when (o.optString("t")) {
+    "u" -> {
+        val files = o.optJSONArray("files") ?: JSONArray()
+        val atts = (0 until files.length()).map { i ->
+            val f = files.getJSONObject(i)
+            AiAttachment(f.optString("name"), f.optString("mime"), f.strOrNull("text"), null)
+        }
+        AiMsg.User(o.optString("text"), atts)
+    }
+    "a" -> {
+        val arr = o.optJSONArray("calls") ?: JSONArray()
+        val calls = (0 until arr.length()).map { i ->
+            val c = arr.getJSONObject(i)
+            val args = try { JSONObject(c.optString("args", "{}")) } catch (_: Exception) { JSONObject() }
+            val raw = c.strOrNull("raw")?.let { try { JSONObject(it) } catch (_: Exception) { null } }
+            ToolCall(c.optString("id"), c.optString("name"), args, raw)
+        }
+        AiMsg.Assistant(o.optString("text"), calls)
+    }
+    else -> AiMsg.ToolResult(o.optString("id"), o.optString("name"), o.optString("output"))
+}
+
 // ---------------- Biểu tượng AI (có hiệu ứng khi đang trả lời) ----------------
 
 @Composable
@@ -680,7 +754,7 @@ private fun ProviderLogo(p: AiProvider, size: Int = 20) {
 fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val session = remember(root.absolutePath) { AiSession(root, onChanged) }
+    val session = remember(root.absolutePath) { AiSession(root, onChanged, File(ctx.filesDir, "ai_chat.json")) }
     val listState = rememberLazyListState()
 
     var provider by remember { mutableStateOf(providerById(AiPrefs.provider(ctx))) }
