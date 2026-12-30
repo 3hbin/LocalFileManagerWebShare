@@ -1641,13 +1641,16 @@ private fun ServerControlPanel(
                             else -> "Không lấy được IP Wi-Fi (192.168.x.x)"
                         },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
-                IconButton(onClick = onCopyUrl) {
+                IconButton(onClick = onCopyUrl, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy địa chỉ")
                 }
-                IconButton(onClick = onShowQr) {
+                IconButton(onClick = onShowQr, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Outlined.QrCode2, contentDescription = "Mã QR")
                 }
             }

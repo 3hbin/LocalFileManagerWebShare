@@ -78,6 +78,8 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDecoration
@@ -847,14 +849,21 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (session.busy) ExpressiveCircularProgress(modifier = Modifier.size(24.dp)) else AiIcon(spinning = false)
-                    Text("Trợ lý AI", style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(start = 8.dp).weight(1f))
+                    Text(
+                        "Trợ lý AI",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 8.dp).weight(1f, fill = false)
+                    )
                     TextButton(onClick = { showSettings = true }) {
                         ProviderLogo(provider)
                         Text(
                             " ${model.ifBlank { "chọn mô hình" }}",
                             maxLines = 1,
-                            modifier = Modifier.padding(start = 4.dp)
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 4.dp).widthIn(max = 150.dp)
                         )
                     }
                     Box {
