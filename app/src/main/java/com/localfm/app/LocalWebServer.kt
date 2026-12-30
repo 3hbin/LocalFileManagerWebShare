@@ -50,7 +50,7 @@ class LocalWebServer(
                         "Chế độ chỉ nhận tệp: không cho phép tải qua liên kết tạm"
                     )
                 }
-                return serveTempLink(uri.removePrefix("/s/"), session.method == Method.GET)
+                return serveTempLink(uri.removePrefix("/s/"), session.method == Method.GET, session.parameters["k"]?.firstOrNull())
             }
             if (!authorized(session)) {
                 return if (session.method == Method.POST && uri == "/login") handleLogin(session)
@@ -68,20 +68,31 @@ class LocalWebServer(
     }
 
     /** Tạo link tải tạm: hết hạn sau [minutes] phút; [oneTime] thì chỉ tải được một lần. Trả về mã link. */
-    fun createTempLink(file: File, minutes: Int, oneTime: Boolean): String {
+    fun createTempLink(file: File, minutes: Int, oneTime: Boolean, password: String = ""): String {
         val now = System.currentTimeMillis()
         tempLinks.entries.removeIf { it.value.expiresAt < now || it.value.usesLeft <= 0 }
         val bytes = ByteArray(12)
         java.security.SecureRandom().nextBytes(bytes)
         val token = bytes.joinToString("") { "%02x".format(it) }
-        tempLinks[token] = TempLink(file, now + minutes * 60_000L, if (oneTime) 1 else Int.MAX_VALUE)
+        tempLinks[token] = TempLink(file, now + minutes * 60_000L, if (oneTime) 1 else Int.MAX_VALUE, password.trim())
         return token
     }
 
     /** Link tạm không cần đăng nhập: mã trong link là thứ xác thực. */
-    private fun serveTempLink(token: String, consume: Boolean): Response {
+    private fun serveTempLink(token: String, consume: Boolean, given: String?): Response {
         val link = tempLinks[token]
             ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Liên kết không tồn tại hoặc đã hết hạn")
+        if (link.password.isNotEmpty() && given != link.password) {
+            // Trang nhập mật khẩu; chưa tính lượt tải cho đến khi nhập đúng
+            val wrong = if (given != null) "<p style=\"color:#c62828\">Sai mật khẩu, thử lại.</p>" else ""
+            val html = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+                "<title>Liên kết có mật khẩu</title></head><body style=\"font-family:sans-serif;padding:24px\">" +
+                "<h3>Liên kết này có mật khẩu</h3>$wrong" +
+                "<form method=\"get\" action=\"/s/$token\"><input type=\"password\" name=\"k\" autofocus " +
+                "style=\"font-size:18px;padding:8px;width:100%;max-width:320px\"><br><br>" +
+                "<button type=\"submit\" style=\"font-size:18px;padding:8px 16px\">Mở</button></form></body></html>"
+            return newFixedLengthResponse(Response.Status.UNAUTHORIZED, "text/html; charset=utf-8", html)
+        }
         val now = System.currentTimeMillis()
         // Đồng bộ để one-time link không bị race khi nhiều request đồng thời.
         synchronized(link) {
@@ -760,7 +771,7 @@ private class DeleteOnCloseInputStream(private val target: File) :
 }
 
 /** Link tải tạm: file, thời điểm hết hạn, số lần còn được tải. */
-private class TempLink(val file: File, val expiresAt: Long, var usesLeft: Int)
+private class TempLink(val file: File, val expiresAt: Long, var usesLeft: Int, val password: String = "")
 
 private const val WEB_JS = """
 (function () {

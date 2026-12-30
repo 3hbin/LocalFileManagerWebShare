@@ -54,7 +54,11 @@ fun TempLinkDialog(file: File, baseUrl: String, onDismiss: () -> Unit) {
     var minutes by remember { mutableIntStateOf(60) }
     var oneTime by remember { mutableStateOf(true) }
     var link by remember { mutableStateOf<String?>(null) }
-    val qr = remember(link) { link?.let { QrCodeUtils.makeBitmap(it) } }
+    var bigQr by remember { mutableStateOf(false) }
+    var fg by remember { mutableStateOf(QR_COLORS[0]) }
+    var pwd by remember { mutableStateOf("") }
+    var pwdUsed by remember { mutableStateOf(false) }
+    val qr = remember(link, fg) { link?.let { QrCodeUtils.makeBitmap(it, foreground = fg) } }
     val label = when (minutes) {
         15 -> "15 phút"
         60 -> "1 giờ"
@@ -78,6 +82,14 @@ fun TempLinkDialog(file: File, baseUrl: String, onDismiss: () -> Unit) {
                                 }
                             }
                         }
+                        Text("Mật khẩu (tuỳ chọn)", style = MaterialTheme.typography.labelLarge)
+                        OutlinedTextField(
+                            value = pwd, onValueChange = { pwd = it },
+                            singleLine = true, label = { Text("Để trống nếu không cần") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("Màu mã QR", style = MaterialTheme.typography.labelLarge)
+                        QrColorPicker(selected = fg, onSelect = { fg = it })
                         Text("Số lần tải", style = MaterialTheme.typography.labelLarge)
                         Row {
                             TextButton(onClick = { oneTime = true }, enabled = !oneTime) { Text("1 lần") }
@@ -87,13 +99,21 @@ fun TempLinkDialog(file: File, baseUrl: String, onDismiss: () -> Unit) {
                     else -> {
                         SelectionContainer { Text(current, style = MaterialTheme.typography.bodySmall) }
                         Spacer(Modifier.height(8.dp))
+                        Row {
+                            TextButton(onClick = { bigQr = false }, enabled = bigQr) { Text("QR nhỏ") }
+                            TextButton(onClick = { bigQr = true }, enabled = !bigQr) { Text("QR lớn") }
+                        }
                         qr?.let {
                             Image(
                                 bitmap = it.asImageBitmap(),
                                 contentDescription = "Mã QR link",
-                                modifier = Modifier.size(200.dp)
+                                modifier = Modifier.size(if (bigQr) 300.dp else 160.dp)
                             )
                         }
+                        Text(
+                            "Từ thiết bị: ${android.os.Build.MODEL}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
                         Text(
                             "Hết hạn sau $label · ${if (oneTime) "chỉ tải 1 lần" else "tải nhiều lần"}. " +
                                 "Link chỉ hoạt động khi Web Share đang bật và máy nhận cùng mạng.",
@@ -107,16 +127,48 @@ fun TempLinkDialog(file: File, baseUrl: String, onDismiss: () -> Unit) {
             val current = link
             if (server != null && current == null) {
                 TextButton(onClick = {
-                    val token = server.createTempLink(file, minutes, oneTime)
+                    val token = server.createTempLink(file, minutes, oneTime, pwd)
+                    pwdUsed = pwd.isNotBlank()
                     link = baseUrl.trimEnd('/') + "/s/" + token
+                    QrHistory.add(ctx, file.name, link!!)
                     OpLog.add("Tạo link tạm: ${file.name}")
                 }) { Text("Tạo link") }
             } else if (current != null) {
-                TextButton(onClick = {
-                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    cm.setPrimaryClip(android.content.ClipData.newPlainText("link", current))
-                    android.widget.Toast.makeText(ctx, "Đã sao chép link", android.widget.Toast.LENGTH_SHORT).show()
-                }) { Text("Sao chép") }
+                Column {
+                Row {
+                    TextButton(onClick = {
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("link", current))
+                        android.widget.Toast.makeText(ctx, "Đã sao chép link", android.widget.Toast.LENGTH_SHORT).show()
+                    }) { Text("Sao chép") }
+                    qr?.let { bmp ->
+                        TextButton(onClick = { shareQrBitmap(ctx, bmp, "Link tạm: ${file.name}") }) { Text("Chia sẻ QR") }
+                    }
+                }
+                Row {
+                    qr?.let { bmp ->
+                        TextButton(onClick = {
+                            val f = exportQrPdf("Link tạm: ${file.name}", current, bmp, pwdUsed)
+                            android.widget.Toast.makeText(
+                                ctx,
+                                if (f != null) "Đã lưu PDF: ${f.absolutePath}" else "Không xuất được PDF",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }) { Text("Xuất PDF A4") }
+                    }
+                    TextButton(onClick = {
+                        val nfc = android.nfc.NfcAdapter.getDefaultAdapter(ctx)
+                        if (nfc == null) {
+                            android.widget.Toast.makeText(ctx, "Máy không có NFC", android.widget.Toast.LENGTH_SHORT).show()
+                        } else {
+                            NfcWriter.payload = current
+                            android.widget.Toast.makeText(
+                                ctx, "Giữ app mở rồi chạm thẻ NFC vào mặt sau máy", android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }) { Text("Ghi vào thẻ NFC") }
+                }
+                }
             } else TextButton(onClick = onDismiss) { Text("Đóng") }
         },
         dismissButton = {

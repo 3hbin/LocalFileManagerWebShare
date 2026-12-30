@@ -190,8 +190,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var nfcAdapter: android.nfc.NfcAdapter? = null
+
+    override fun onResume() {
+        super.onResume()
+        if (NfcWriter.payload != null) {
+            nfcAdapter = nfcAdapter ?: android.nfc.NfcAdapter.getDefaultAdapter(this)
+            val pi = android.app.PendingIntent.getActivity(
+                this, 0,
+                Intent(this, javaClass).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                android.app.PendingIntent.FLAG_MUTABLE
+            )
+            nfcAdapter?.enableForegroundDispatch(
+                this, pi,
+                arrayOf(android.content.IntentFilter(android.nfc.NfcAdapter.ACTION_TAG_DISCOVERED)), null
+            )
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        nfcAdapter?.disableForegroundDispatch(this)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.action == android.nfc.NfcAdapter.ACTION_TAG_DISCOVERED && NfcWriter.payload != null) {
+            @Suppress("DEPRECATION")
+            val tag = intent.getParcelableExtra<android.nfc.Tag>(android.nfc.NfcAdapter.EXTRA_TAG)
+            if (tag != null) toast(this, NfcWriter.write(tag))
+            return
+        }
         setIntent(intent)
         incomingFile.value = IncomingFiles.fromIntent(this, intent)
     }
@@ -275,6 +304,9 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
     var showGoogleAccount by remember { mutableStateOf(false) }
     var showAi by remember { mutableStateOf(false) }
     var showAiLogin by remember { mutableStateOf(false) }
+    var showWifiQr by remember { mutableStateOf(false) }
+    var showReadQr by remember { mutableStateOf(false) }
+    var showQrHistory by remember { mutableStateOf(false) }
     var pendingAi by remember { mutableStateOf(false) }
     var latestTag by remember { mutableStateOf<String?>(null) }
     var moreQuery by remember { mutableStateOf("") }
@@ -851,6 +883,10 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
             latestTag = withContext(Dispatchers.IO) { AppUpdate.latestTag() }
         }
     }
+    if (showWifiQr) WifiQrDialog(onDismiss = { showWifiQr = false })
+    if (showReadQr) ReadQrDialog(onDismiss = { showReadQr = false })
+    if (showQrHistory) QrHistoryDialog(onDismiss = { showQrHistory = false })
+
     if (showAiLogin) {
         AlertDialog(
             onDismissRequest = { showAiLogin = false },
@@ -1095,6 +1131,9 @@ private fun FileManagerApp(darkMode: Boolean, startFile: File? = null, onDarkMod
                 else showQr = true
                 showMore = false
             }
+            more(Icons.Outlined.QrCode2, "QR Wi-Fi") { showWifiQr = true; showMore = false }
+            more(Icons.Outlined.QrCode2, "Đọc QR từ ảnh") { showReadQr = true; showMore = false }
+            more(Icons.Outlined.QrCode2, "Lịch sử link QR") { showQrHistory = true; showMore = false }
             more(Icons.Outlined.QrCode2, "Tạo mã QR") {
                 showMakeQr = true; showMore = false
             }
@@ -1458,8 +1497,10 @@ private fun StorageBar(dir: File) {
     val usable = dir.usableSpace
     val total = dir.totalSpace.takeIf { it > 0 } ?: return
     Text(
-        text = "Tổng ${formatSize(total)} · đã dùng ${formatSize(total - usable)} · còn trống ${formatSize(usable)}",
+        text = "Đã dùng ${formatSize(total - usable)} / ${formatSize(total)} · còn ${formatSize(usable)}",
         style = MaterialTheme.typography.labelSmall,
+        maxLines = 1,
+        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 20.dp, vertical = 0.dp)
     )
