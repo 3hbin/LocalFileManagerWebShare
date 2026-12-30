@@ -78,7 +78,8 @@ object ChatLog {
                     if (left == 0) onDone("Đã xoá $ok cuộc trò chuyện" + if (fail > 0) ", lỗi $fail" else "")
                 }
                 chats.documents.forEach { chat ->
-                    chat.reference.collection("messages").get()
+                    // Phải có điều kiện uid thì quy tắc Firestore mới cho phép đọc danh sách
+                    chat.reference.collection("messages").whereEqualTo("uid", user.uid).get()
                         .addOnSuccessListener { msgs ->
                             val batch = db.batch()
                             msgs.documents.forEach { batch.delete(it.reference) }
@@ -91,6 +92,44 @@ object ChatLog {
                 }
             }
             .addOnFailureListener { onDone("Lỗi: ${it.message?.take(120)}") }
+    }
+
+    /** Danh sách cuộc trò chuyện đã ghi (id, thời gian cập nhật), mới nhất trước. */
+    fun listChats(onResult: (List<Pair<String, Long>>) -> Unit, onError: (String) -> Unit) {
+        val user = FirebaseAuth.getInstance().currentUser
+        if (user == null || !isGoogleSignedIn()) {
+            onError("Chưa đăng nhập Google")
+            return
+        }
+        FirebaseFirestore.getInstance().collection("chats").whereEqualTo("uid", user.uid).get()
+            .addOnSuccessListener { snap ->
+                val list = snap.documents
+                    .map { d -> d.id to (d.getTimestamp("updatedAt")?.toDate()?.time ?: 0L) }
+                    .sortedByDescending { it.second }
+                    .take(30)
+                onResult(list)
+            }
+            .addOnFailureListener { onError("Lỗi: ${it.message?.take(120)}") }
+    }
+
+    /** Tin nhắn user/assistant của một cuộc trò chuyện, theo thứ tự thời gian (role, text). */
+    fun loadChat(chatId: String, onResult: (List<Pair<String, String>>) -> Unit, onError: (String) -> Unit) {
+        val user = FirebaseAuth.getInstance().currentUser
+        if (user == null || !isGoogleSignedIn()) {
+            onError("Chưa đăng nhập Google")
+            return
+        }
+        FirebaseFirestore.getInstance().collection("chats").document(chatId)
+            .collection("messages").whereEqualTo("uid", user.uid).get()
+            .addOnSuccessListener { snap ->
+                val rows = snap.documents
+                    .map { d -> Triple(d.getTimestamp("at")?.toDate()?.time ?: 0L, d.getString("role") ?: "", d.getString("text") ?: "") }
+                    .sortedBy { it.first }
+                    .filter { (it.second == "user" || it.second == "assistant") && it.third.isNotBlank() }
+                    .map { it.second to it.third }
+                onResult(rows)
+            }
+            .addOnFailureListener { onError("Lỗi: ${it.message?.take(120)}") }
     }
 
     private fun write(sessionId: String, data: Map<String, Any>) {

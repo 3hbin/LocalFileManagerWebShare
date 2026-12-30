@@ -630,6 +630,19 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
         return d.await()
     }
 
+    /** Nạp lại một cuộc trò chuyện cũ (chỉ văn bản). Các lượt sau được ghi tiếp vào cùng phiên. */
+    fun restore(chatId: String, rows: List<Pair<String, String>>) {
+        history.clear()
+        msgs.clear()
+        sessionId = chatId
+        rows.forEach { (role, text) ->
+            val m: AiMsg = if (role == "user") AiMsg.User(text) else AiMsg.Assistant(text, emptyList())
+            history += m
+            msgs += m
+        }
+        saveToStore()
+    }
+
     fun clear() {
         history.clear()
         msgs.clear()
@@ -774,6 +787,8 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
     var showSettings by remember { mutableStateOf(false) }
     var showPlus by remember { mutableStateOf(false) }
     var chatMenu by remember { mutableStateOf(false) }
+    var showOldChats by remember { mutableStateOf(false) }
+    var oldChats by remember { mutableStateOf<List<Pair<String, Long>>>(emptyList()) }
     var confirmDeleteLogs by remember { mutableStateOf(false) }
     var webSearch by remember { mutableStateOf(false) }
     val attachments = remember { mutableStateListOf<AiAttachment>() }
@@ -852,6 +867,19 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                                 onClick = {
                                     chatMenu = false
                                     session.clear()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Nhật ký cũ") },
+                                onClick = {
+                                    chatMenu = false
+                                    ChatLog.listChats(
+                                        onResult = { list ->
+                                            oldChats = list
+                                            showOldChats = true
+                                        },
+                                        onError = { msg -> Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show() }
+                                    )
                                 }
                             )
                             DropdownMenuItem(
@@ -993,6 +1021,39 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                 }
             }
         }
+    }
+
+    if (showOldChats) {
+        val fmt = java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault())
+        AlertDialog(
+            onDismissRequest = { showOldChats = false },
+            title = { Text("Nhật ký cũ") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    if (oldChats.isEmpty()) Text("Chưa có cuộc trò chuyện nào được ghi.")
+                    oldChats.forEach { (id, time) ->
+                        TextButton(onClick = {
+                            showOldChats = false
+                            if (session.busy) {
+                                Toast.makeText(ctx, "Đang trả lời, thử lại sau", Toast.LENGTH_SHORT).show()
+                            } else {
+                                ChatLog.loadChat(
+                                    chatId = id,
+                                    onResult = { rows ->
+                                        session.restore(id, rows)
+                                        Toast.makeText(ctx, "Đã nạp ${rows.size} tin nhắn", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onError = { msg -> Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show() }
+                                )
+                            }
+                        }) {
+                            Text(if (time > 0) fmt.format(java.util.Date(time)) else "Không rõ thời gian")
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showOldChats = false }) { Text("Đóng") } }
+        )
     }
 
     if (confirmDeleteLogs) {
