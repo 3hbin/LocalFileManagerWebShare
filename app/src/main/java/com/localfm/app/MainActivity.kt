@@ -1632,20 +1632,22 @@ private fun ServerControlPanel(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.width(8.dp))
-                SelectionContainer(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = when {
-                            !canStart -> "Cần quyền bộ nhớ trước khi mở server"
-                            url != null && running -> url
-                            url != null -> "Sẵn sàng: $url"
-                            else -> "Không lấy được IP Wi-Fi (192.168.x.x)"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                    )
+                // Box có chiều rộng bị giới hạn để chữ dài được cắt bằng "…" thay vì đẩy hai nút ra ngoài
+                Box(modifier = Modifier.weight(1f)) {
+                    SelectionContainer {
+                        Text(
+                            text = when {
+                                !canStart -> "Cần quyền bộ nhớ trước khi mở server"
+                                url != null && running -> url
+                                url != null -> "Sẵn sàng: $url"
+                                else -> "Không lấy được IP Wi-Fi (192.168.x.x)"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 IconButton(onClick = onCopyUrl, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy địa chỉ")
