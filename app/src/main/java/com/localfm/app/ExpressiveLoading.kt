@@ -93,6 +93,9 @@ fun ExpressiveCircularProgress(
         ExpressiveProgressArc(progress, modifier, color, strokeWidth)
         return
     }
+    // Loading mặc định: 4 chấm quay (fourRotatingDots)
+    FourRotatingDotsLoader(modifier = modifier, color = color)
+    return
     val transition = rememberInfiniteTransition(label = "morph-loader")
     val rot by transition.animateFloat(
         initialValue = 0f,
