@@ -596,13 +596,13 @@ fun RootSettingsDialog(onDismiss: () -> Unit) {
                 }
                 Text("Tệp tin HĐH")
                 Text("Cần SU hoặc Shizuku để vào /system. Android/data trên Android 11+ không mở bằng quyền mọi tệp. Dùng menu Mở Android/data (SAF) hoặc Shizuku. Root chỉ cần khi SAF bị chặn, thường Android 13+.", style = MaterialTheme.typography.bodySmall)
-                Switch(checked = sys, onCheckedChange = {
+                ExpressiveSwitch(checked = sys, onCheckedChange = {
                     sys = it
                     RootAccess.setSystemFiles(ctx, it)
                 })
                 Text("Sửa ngữ cảnh SELinux")
                 Text("Khôi phục ngữ cảnh SELinux mặc định sau khi sao chép đến /data, /system hoặc /sys", style = MaterialTheme.typography.bodySmall)
-                Switch(checked = selinux, onCheckedChange = {
+                ExpressiveSwitch(checked = selinux, onCheckedChange = {
                     selinux = it
                     RootAccess.setSelinuxFix(ctx, it)
                 })

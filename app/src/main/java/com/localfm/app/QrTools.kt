@@ -155,7 +155,7 @@ fun WifiQrDialog(onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                 )
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Switch(checked = open, onCheckedChange = { open = it })
+                    ExpressiveSwitch(checked = open, onCheckedChange = { open = it })
                     Text("Không có mật khẩu", modifier = Modifier.padding(start = 8.dp))
                 }
                 Row {

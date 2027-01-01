@@ -1122,7 +1122,7 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                                                 style = MaterialTheme.typography.bodySmall
                                             )
                                         }
-                                        Switch(
+                                        ExpressiveSwitch(
                                             checked = webSearch,
                                             onCheckedChange = { webSearch = it }
                                         )
@@ -1541,7 +1541,7 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
                         Text("Chỉ lưu nội dung hội thoại, không lưu API key hay nội dung tệp",
                             style = MaterialTheme.typography.bodySmall)
                     }
-                    Switch(checked = logOn, onCheckedChange = { logOn = it })
+                    ExpressiveSwitch(checked = logOn, onCheckedChange = { logOn = it })
                 }
                 TextButton(onClick = { logLines = ChatLog.recent(); showLog = true }) { Text("Xem nhật ký ghi Firebase") }
                 OutlinedTextField(

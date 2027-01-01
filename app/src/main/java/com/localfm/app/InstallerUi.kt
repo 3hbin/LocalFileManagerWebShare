@@ -384,7 +384,7 @@ fun InstallSettingsDialog(onDismiss: () -> Unit, onOpenHistory: () -> Unit) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
+                    ExpressiveSwitch(
                         checked = InstallPrefs.deleteTemp,
                         onCheckedChange = { InstallPrefs.setDeleteTemp(ctx, it) }
                     )

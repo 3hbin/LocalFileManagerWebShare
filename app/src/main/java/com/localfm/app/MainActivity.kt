@@ -1653,7 +1653,7 @@ private fun ServerControlPanel(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Switch(
+                ExpressiveSwitch(
                     checked = running,
                     enabled = canStart || running,
                     onCheckedChange = onToggle
@@ -2445,7 +2445,7 @@ private fun SettingsDialog(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(if (en) "Hide sizes on Web Share" else "Ẩn dung lượng trên Web Share", modifier = Modifier.weight(1f))
-                    Switch(checked = hideSizes, onCheckedChange = onHideSizes)
+                    ExpressiveSwitch(checked = hideSizes, onCheckedChange = onHideSizes)
                 }
                 OutlinedTextField(
                     value = pass,
@@ -2466,7 +2466,7 @@ private fun SettingsDialog(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Chỉ nhận tệp (web)", modifier = Modifier.weight(1f))
-                    Switch(checked = FmSettings.receiveOnly(ctx), onCheckedChange = { FmSettings.setReceiveOnly(ctx, it) })
+                    ExpressiveSwitch(checked = FmSettings.receiveOnly(ctx), onCheckedChange = { FmSettings.setReceiveOnly(ctx, it) })
                 }
                 var mail by rememberSaveable { mutableStateOf(FmSettings.googleEmail(ctx)) }
                 OutlinedTextField(value = mail, onValueChange = { mail = it; FmSettings.setGoogleEmail(ctx, it) },
