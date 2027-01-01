@@ -68,9 +68,10 @@ android {
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2025.10.00")
     implementation(composeBom)
+    // Material 3 Expressive: có LoadingIndicator (BOM hiện tại chưa có)
+    implementation("androidx.compose.material3:material3:1.4.0-alpha10")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3")
     // Theme.Material3 cho nền cửa sổ / dialog hệ thống
     implementation("com.google.android.material:material:1.12.0")
     // Bộ icon vector Material chính thức (đơn sắc) — không dùng emoji
