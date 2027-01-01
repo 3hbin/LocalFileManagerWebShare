@@ -14,8 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -84,7 +82,6 @@ fun ExpressiveLinearProgress(
  * Loading kiểu Material You: khối tròn biến đổi liên tục giữa các hình và xoay.
  * Kích thước lấy từ [modifier] (mặc định 40 dp). Khi có [progress] (0..1) thì hiện vòng tiến độ.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ExpressiveCircularProgress(
     modifier: Modifier = Modifier.size(40.dp),
@@ -96,9 +93,7 @@ fun ExpressiveCircularProgress(
         ExpressiveProgressArc(progress, modifier, color, strokeWidth)
         return
     }
-    // Loading mặc định: Material 3 LoadingIndicator
-    LoadingIndicator(modifier = modifier)
-    return
+    // Loading mặc định: Canvas morphing (không phụ thuộc Material3 Expressive)
     val transition = rememberInfiniteTransition(label = "morph-loader")
     val rot by transition.animateFloat(
         initialValue = 0f,
