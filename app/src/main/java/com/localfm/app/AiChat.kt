@@ -1,6 +1,9 @@
 package com.localfm.app
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Log
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -22,6 +25,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -118,6 +124,20 @@ val AI_PROVIDERS = listOf(
     AiProvider("grok", "Grok", "https://api.x.ai/v1", false, R.drawable.ic_provider_grok)
 )
 
+/** Có kết nối Internet không (dùng để báo "Không có mạng" ngay khi bấm gửi). */
+fun isOnline(ctx: Context): Boolean {
+    val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+    val net = cm.activeNetwork ?: return false
+    val caps = cm.getNetworkCapabilities(net) ?: return false
+    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+}
+
+fun copyText(ctx: Context, text: String) {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    cm.setPrimaryClip(android.content.ClipData.newPlainText("AI", text))
+    Toast.makeText(ctx, "Đã sao chép", Toast.LENGTH_SHORT).show()
+}
+
 fun providerById(id: String): AiProvider = AI_PROVIDERS.firstOrNull { it.id == id } ?: AI_PROVIDERS[0]
 
 // ---------------- Lưu cấu hình (API key mã hoá) ----------------
@@ -197,14 +217,13 @@ private object AiHttp {
 
     private class HttpException(val code: Int, message: String) : Exception(message)
 
-    fun friendly(code: Int, body: String): String {
-        val detail = body.take(300)
+    fun friendly(code: Int): String {
         return when (code) {
             429 -> "HTTP 429: vượt hạn mức (quota) của API key hoặc mô hình này. Kiểm tra gói/thanh toán của nhà cung cấp, hoặc chọn mô hình khác."
-            401, 403 -> "HTTP $code: API key sai hoặc không có quyền với mô hình này."
-            404 -> "HTTP 404: tên mô hình không tồn tại với nhà cung cấp này."
-            503 -> "HTTP 503: máy chủ đang quá tải, thử lại sau."
-            else -> "HTTP $code: $detail"
+            401, 403 -> "API key không hợp lệ hoặc không có quyền dùng mô hình này."
+            404 -> "Không tìm thấy mô hình này, hãy chọn mô hình khác."
+            500, 502, 503, 504 -> "Máy chủ AI đang bận, thử lại sau."
+            else -> "Dịch vụ AI gặp lỗi, thử lại sau."
         }
     }
 
@@ -223,7 +242,10 @@ private object AiHttp {
         val code = c.responseCode
         val stream = if (code in 200..299) c.inputStream else c.errorStream
         val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        if (code !in 200..299) throw HttpException(code, friendly(code, text))
+        if (code !in 200..299) {
+            Log.w("AiHttp", "HTTP $code: ${text.take(300)}")
+            throw HttpException(code, friendly(code))
+        }
         return text
     }
 }
@@ -421,7 +443,10 @@ object WebSearch {
         val code = c.responseCode
         val text = (if (code in 200..299) c.inputStream else c.errorStream)
             ?.bufferedReader()?.use { it.readText() }.orEmpty()
-        if (code !in 200..299) throw IllegalStateException("Tìm kiếm web lỗi HTTP $code: ${text.take(200)}")
+        if (code !in 200..299) {
+            Log.w("WebSearch", "HTTP $code: ${text.take(200)}")
+            throw IllegalStateException("Không tìm được kết quả web, thử lại sau.")
+        }
         val arr = JSONObject(text).optJSONArray("results") ?: return emptyList()
         return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
@@ -581,6 +606,7 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
 
     val msgs = mutableStateListOf<AiMsg>()
     var busy by mutableStateOf(false)
+    var status by mutableStateOf("")
     var pending by mutableStateOf<Pending?>(null)
     private val history = ArrayList<AiMsg>()
 
@@ -617,6 +643,16 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
             f.writeText(JSONObject().put("sid", sessionId).put("msgs", arr).toString())
         } catch (_: Exception) {
         }
+    }
+
+    private suspend fun setStatus(s: String) {
+        withContext(Dispatchers.Main) { status = s }
+    }
+
+    private fun statusFor(tool: String): String = when (tool) {
+        "read_file", "list_files" -> "View file…"
+        "create_file", "edit_file", "delete_file", "make_folder" -> "Currently being edited…"
+        else -> "Run Command…"
     }
 
     private suspend fun add(m: AiMsg) {
@@ -675,6 +711,7 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
                 }
                 if (webSearch && !p.anthropic) {
                     val q = text.ifBlank { attachments.joinToString(" ") { it.name } }
+                    setStatus("Run Command…")
                     val hits = WebSearch.search(searchKey, q)
                     webCtx = if (hits.isEmpty()) "(Không tìm thấy kết quả nào)" else WebSearch.format(hits)
                     webLabel = if (hits.isEmpty()) "🌐 Tìm web: Tavily, không có kết quả"
@@ -683,10 +720,12 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
                 add(AiMsg.User(text, attachments, webCtx, webLabel))
                 for (step in 0 until 8) {
                     // Claude dùng công cụ web gốc; các mô hình khác dùng kết quả Tavily ở trên
+                    setStatus("Đang suy nghĩ…")
                     val turn = AiApi.chat(p, key, model, system(), history.toList(), AiTools.specs, webSearch && p.anthropic)
                     add(AiMsg.Assistant(turn.text, turn.calls))
                     if (turn.calls.isEmpty()) return@withContext
                     for (c in turn.calls) {
+                        setStatus(statusFor(c.name))
                         val out = AiTools.execute(c, root) { title, detail -> confirm(title, detail) }
                         if (out.changed) withContext(Dispatchers.Main) { onChanged() }
                         add(AiMsg.ToolResult(c.id, c.name, out.text))
@@ -695,9 +734,17 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
                 add(AiMsg.Assistant("Đã dừng: vượt quá số bước công cụ cho phép.", emptyList()))
             }
         } catch (e: Exception) {
-            withContext(Dispatchers.Main) { msgs += AiMsg.Assistant("Lỗi: ${e.message}", emptyList()) }
+            Log.w("AiSession", "Lỗi: $e")
+            val text = when (e) {
+                is java.net.UnknownHostException, is java.net.SocketTimeoutException,
+                is java.net.ConnectException, is java.io.IOException -> "Không có kết nối mạng. Kiểm tra Internet rồi thử lại."
+                is IllegalStateException -> e.message ?: "Có lỗi, thử lại sau."
+                else -> "Có lỗi khi xử lý, thử lại sau."
+            }
+            withContext(Dispatchers.Main) { msgs += AiMsg.Assistant(text, emptyList()) }
         } finally {
             busy = false
+            withContext(Dispatchers.Main) { status = "" }
         }
     }
 }
@@ -822,6 +869,10 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
         val key = AiPrefs.key(ctx, provider.id)
         val t = input.trim()
         val files = attachments.toList()
+        if ((t.isNotEmpty() || files.isNotEmpty()) && !session.busy && !isOnline(ctx)) {
+            Toast.makeText(ctx, "Không có mạng. Kiểm tra Internet rồi thử lại.", Toast.LENGTH_SHORT).show()
+            return
+        }
         when {
             session.busy || (t.isEmpty() && files.isEmpty()) -> Unit
             webSearch && !provider.anthropic && AiPrefs.searchKey(ctx).isBlank() -> {
@@ -913,7 +964,7 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                         item {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 ExpressiveCircularProgress(modifier = Modifier.size(24.dp))
-                                Text("Đang trả lời…", modifier = Modifier.padding(start = 8.dp),
+                                Text(session.status.ifBlank { "Đang suy nghĩ…" }, modifier = Modifier.padding(start = 8.dp),
                                     style = MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -1185,6 +1236,61 @@ private fun AnnotatedString.Builder.appendInlineMd(s: String) {
     append(s.substring(last))
 }
 
+/** Tách nội dung thành đoạn thường và khối code (```). */
+private fun splitCode(text: String): List<Pair<Boolean, String>> {
+    val out = mutableListOf<Pair<Boolean, String>>()
+    val buf = StringBuilder()
+    var inCode = false
+    text.lines().forEach { line ->
+        if (line.trimStart().startsWith("```")) {
+            if (inCode) {
+                out += true to buf.toString().trimEnd('\n')
+            } else if (buf.isNotBlank()) {
+                out += false to buf.toString()
+            }
+            buf.clear()
+            inCode = !inCode
+        } else {
+            buf.append(line).append('\n')
+        }
+    }
+    if (buf.isNotBlank()) out += inCode to buf.toString()
+    return out
+}
+
+@Composable
+private fun AssistantContent(text: String) {
+    val ctx = LocalContext.current
+    Column(Modifier.padding(12.dp)) {
+        splitCode(text).forEach { (isCode, part) ->
+            if (isCode) {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(8.dp)
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { copyText(ctx, part) }) { Text("Sao chép") }
+                    }
+                    SelectionContainer {
+                        Text(part, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            } else if (part.isNotBlank()) {
+                SelectionContainer {
+                    Text(mdToAnnotated(part))
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = { copyText(ctx, text) }) {
+                Text("Sao chép tất cả", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
 @Composable
 private fun AiBubble(m: AiMsg) {
     val isUser = m is AiMsg.User
@@ -1221,10 +1327,11 @@ private fun AiBubble(m: AiMsg) {
             }
         }
         Surface(shape = RoundedCornerShape(16.dp), color = color) {
-            Text(
-                if (m is AiMsg.Assistant) mdToAnnotated(text) else AnnotatedString(text),
-                modifier = Modifier.padding(12.dp)
-            )
+            if (m is AiMsg.Assistant) {
+                AssistantContent(text)
+            } else {
+                Text(AnnotatedString(text), modifier = Modifier.padding(12.dp))
+            }
         }
     }
 }
@@ -1290,7 +1397,8 @@ private fun AiSettingsDialog(initialProvider: AiProvider, onDismiss: () -> Unit,
                                 liveModels = list
                                 if (list.isEmpty()) Toast.makeText(ctx, "Không có mô hình nào", Toast.LENGTH_SHORT).show()
                             } catch (e: Exception) {
-                                Toast.makeText(ctx, "Không tải được: ${e.message?.take(120)}", Toast.LENGTH_LONG).show()
+                                Log.w("AiModels", "Lỗi tải mô hình: $e")
+                                Toast.makeText(ctx, "Không tải được danh sách mô hình. Kiểm tra API key và mạng.", Toast.LENGTH_LONG).show()
                             } finally {
                                 loading = false
                             }
