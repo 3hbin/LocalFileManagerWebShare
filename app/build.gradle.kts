@@ -6,7 +6,11 @@ plugins {
 
 android {
     namespace = "com.localfm.app"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "com.localfm.app"
@@ -66,10 +70,9 @@ android {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2025.10.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.11.01")
     implementation(composeBom)
-    // Material 3 Expressive: có LoadingIndicator (BOM hiện tại chưa có)
-    implementation("androidx.compose.material3:material3:1.4.0-alpha10")
+    implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     // Theme.Material3 cho nền cửa sổ / dialog hệ thống
