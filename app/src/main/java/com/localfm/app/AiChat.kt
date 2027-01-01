@@ -46,6 +46,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -131,6 +132,13 @@ fun isOnline(ctx: Context): Boolean {
     return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
 }
 
+/** Dừng trả lời: ngắt kết nối và huỷ các xác nhận đang chờ. */
+fun stopAi(session: AiSession) {
+    AiCancel.cancel()
+    session.pending?.answer?.complete(false)
+    session.pending = null
+}
+
 fun copyText(ctx: Context, text: String) {
     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
     cm.setPrimaryClip(android.content.ClipData.newPlainText("AI", text))
@@ -199,6 +207,22 @@ class ToolSpec(
 
 // ---------------- Gọi HTTP ----------------
 
+/** Cờ dừng: ngắt kết nối HTTP đang chạy khi người dùng bấm Dừng. */
+object AiCancel {
+    @Volatile var conn: HttpURLConnection? = null
+    @Volatile var cancelled = false
+
+    fun reset() {
+        cancelled = false
+        conn = null
+    }
+
+    fun cancel() {
+        cancelled = true
+        conn?.disconnect()
+    }
+}
+
 private object AiHttp {
     fun call(method: String, url: String, headers: Map<String, String>, body: String?): String {
         var attempt = 0
@@ -238,6 +262,7 @@ private object AiHttp {
                 outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
         }
+        AiCancel.conn = c
         val code = c.responseCode
         val stream = if (code in 200..299) c.inputStream else c.errorStream
         val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
@@ -267,10 +292,10 @@ object AiApi {
 
     fun chat(
         p: AiProvider, key: String, model: String, system: String,
-        msgs: List<AiMsg>, tools: List<ToolSpec>, webSearch: Boolean
+        msgs: List<AiMsg>, tools: List<ToolSpec>, webSearch: Boolean, effort: String = "low"
     ): Turn =
         if (p.anthropic) chatAnthropic(p, key, model, system, msgs, tools, webSearch)
-        else chatOpenAi(p, key, model, system, msgs, tools)
+        else chatOpenAi(p, key, model, system, msgs, tools, effort)
 
     private fun schema(t: ToolSpec): JSONObject {
         val props = JSONObject()
@@ -310,7 +335,7 @@ object AiApi {
         return JSONObject().put("role", "user").put("content", content)
     }
 
-    private fun chatOpenAi(p: AiProvider, key: String, model: String, system: String, msgs: List<AiMsg>, tools: List<ToolSpec>): Turn {
+    private fun chatOpenAi(p: AiProvider, key: String, model: String, system: String, msgs: List<AiMsg>, tools: List<ToolSpec>, effort: String = "low"): Turn {
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content", system))
         for (m in msgs) {
@@ -345,7 +370,19 @@ object AiApi {
             }
             body.put("tools", ts)
         }
-        val json = JSONObject(AiHttp.call("POST", "${p.baseUrl}/chat/completions", headers(p, key), body.toString()))
+        // Gemini 3.x: giảm thời gian suy nghĩ để trả lời nhanh hơn.
+        // Nếu nhà cung cấp từ chối tham số này thì gửi lại bình thường.
+        val json = if (p.id == "gemini") {
+            try {
+                JSONObject(AiHttp.call("POST", "${p.baseUrl}/chat/completions", headers(p, key),
+                    JSONObject(body.toString()).put("reasoning_effort", effort).toString()))
+            } catch (e: IllegalStateException) {
+                Log.w("AiApi", "Gemini từ chối reasoning_effort, thử lại: ${e.message}")
+                JSONObject(AiHttp.call("POST", "${p.baseUrl}/chat/completions", headers(p, key), body.toString()))
+            }
+        } else {
+            JSONObject(AiHttp.call("POST", "${p.baseUrl}/chat/completions", headers(p, key), body.toString()))
+        }
         val msg = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message")
         val text = if (msg.isNull("content")) "" else msg.optString("content", "")
         val calls = mutableListOf<ToolCall>()
@@ -644,6 +681,33 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
         }
     }
 
+    /** Chỉ gửi N lượt hội thoại gần nhất cho AI để giảm độ trễ và token. Cắt luôn bắt đầu ở tin nhắn của người dùng. */
+    private fun recentHistory(maxTurns: Int = 10): List<AiMsg> {
+        var count = 0
+        var start = 0
+        for (i in history.indices.reversed()) {
+            if (history[i] is AiMsg.User) {
+                count++
+                if (count == maxTurns) { start = i; break }
+            }
+        }
+        return history.subList(start, history.size).toList()
+    }
+
+    /** Sau khi dừng: bỏ lượt trả lời dở có lời gọi công cụ (tránh lỗi ở lượt sau) và ghi chú đã dừng. */
+    private suspend fun handleCancel() {
+        withContext(Dispatchers.Main) {
+            val idx = history.indexOfLast { it is AiMsg.Assistant && it.calls.isNotEmpty() }
+            if (idx >= 0) {
+                while (history.size > idx) {
+                    history.removeAt(history.lastIndex)
+                    msgs.removeAt(msgs.lastIndex)
+                }
+            }
+            msgs += AiMsg.Assistant("⏹ Đã dừng trả lời.", emptyList())
+        }
+    }
+
     private suspend fun setStatus(s: String) {
         withContext(Dispatchers.Main) { status = s }
     }
@@ -694,8 +758,9 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
 
     suspend fun send(
         text: String, attachments: List<AiAttachment>, p: AiProvider, key: String, model: String,
-        webSearch: Boolean, searchKey: String, logEnabled: Boolean
+        webSearch: Boolean, searchKey: String, logEnabled: Boolean, deep: Boolean = false
     ) {
+        AiCancel.reset()
         logOn = logEnabled
         logProvider = p.id
         logModel = model
@@ -719,8 +784,10 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
                 add(AiMsg.User(text, attachments, webCtx, webLabel))
                 for (step in 0 until 8) {
                     // Claude dùng công cụ web gốc; các mô hình khác dùng kết quả Tavily ở trên
+                    if (AiCancel.cancelled) break
                     setStatus("Đang suy nghĩ…")
-                    val turn = AiApi.chat(p, key, model, system(), history.toList(), AiTools.specs, webSearch && p.anthropic)
+                    val turn = AiApi.chat(p, key, model, system(), recentHistory(), AiTools.specs, webSearch && p.anthropic,
+                        if (deep) "high" else "low")
                     add(AiMsg.Assistant(turn.text, turn.calls))
                     if (turn.calls.isEmpty()) return@withContext
                     for (c in turn.calls) {
@@ -733,6 +800,7 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
                 add(AiMsg.Assistant("Đã dừng: vượt quá số bước công cụ cho phép.", emptyList()))
             }
         } catch (e: Exception) {
+            if (AiCancel.cancelled) return
             Log.w("AiSession", "Lỗi: $e")
             val text = when (e) {
                 is java.net.UnknownHostException, is java.net.SocketTimeoutException,
@@ -742,6 +810,7 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
             }
             withContext(Dispatchers.Main) { msgs += AiMsg.Assistant(text, emptyList()) }
         } finally {
+            if (AiCancel.cancelled) handleCancel()
             busy = false
             withContext(Dispatchers.Main) { status = "" }
         }
@@ -834,6 +903,7 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
     var input by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
     var showPlus by remember { mutableStateOf(false) }
+    var deepThink by remember { mutableStateOf(false) }
     var chatMenu by remember { mutableStateOf(false) }
     var showOldChats by remember { mutableStateOf(false) }
     var oldChats by remember { mutableStateOf<List<Pair<String, Long>>>(emptyList()) }
@@ -884,7 +954,7 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                 input = ""
                 attachments.clear()
                 scope.launch {
-                    session.send(t, files, provider, key, model, webSearch, AiPrefs.searchKey(ctx), AiPrefs.logEnabled(ctx))
+                    session.send(t, files, provider, key, model, webSearch, AiPrefs.searchKey(ctx), AiPrefs.logEnabled(ctx), deepThink)
                 }
             }
         }
@@ -992,6 +1062,15 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                 }
 
                 Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(selected = !deepThink, onClick = { deepThink = false },
+                        label = { Text("Trả lời nhanh") })
+                    FilterChip(selected = deepThink, onClick = { deepThink = true },
+                        label = { Text("Suy nghĩ kỹ hơn") })
+                }
+                Row(
                     modifier = Modifier.fillMaxWidth().padding(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1071,11 +1150,17 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                             Toast.makeText(ctx, "Thiết bị chưa có nhận dạng giọng nói", Toast.LENGTH_SHORT).show()
                         }
                     }) { Icon(Icons.Outlined.Mic, contentDescription = "Nói") }
-                    IconButton(
-                        onClick = { send() },
-                        enabled = !session.busy && (input.isNotBlank() || attachments.isNotEmpty())
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "Gửi")
+                    if (session.busy) {
+                        IconButton(onClick = { stopAi(session) }) {
+                            Icon(Icons.Default.Stop, contentDescription = "Dừng")
+                        }
+                    } else {
+                        IconButton(
+                            onClick = { send() },
+                            enabled = input.isNotBlank() || attachments.isNotEmpty()
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "Gửi")
+                        }
                     }
                 }
             }
