@@ -29,7 +29,23 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools platforms;android-37.0
+          packages: platform-tools platforms;android-37.0 build-tools;35.0.0
+
+      - name: Create android-37 symlink for AGP compatibility
+        run: |
+          SDK_PLATFORMS="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platforms"
+          if [ -d "$SDK_PLATFORMS/android-37.0" ]; then
+            if [ ! -e "$SDK_PLATFORMS/android-37" ]; then
+              ln -s android-37.0 "$SDK_PLATFORMS/android-37"
+              echo "Created symlink: platforms/android-37 -> android-37.0"
+            else
+              echo "platforms/android-37 already exists"
+            fi
+          else
+            echo "::error::platforms/android-37.0 was not installed"
+            ls -la "$SDK_PLATFORMS" || true
+            exit 1
+          fi
 
       - name: Grant execute permission for Gradle Wrapper
         run: chmod +x gradlew
