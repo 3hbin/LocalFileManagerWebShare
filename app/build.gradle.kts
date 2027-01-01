@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.localfm.app"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.localfm.app"
