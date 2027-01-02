@@ -24,6 +24,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -198,7 +199,12 @@ sealed class AiMsg {
         val webContext: String? = null,
         val webLabel: String? = null
     ) : AiMsg()
-    data class Assistant(val text: String, val calls: List<ToolCall>) : AiMsg()
+    data class Assistant(
+        val text: String,
+        val calls: List<ToolCall>,
+        val thinking: String? = null,
+        val thinkingRaw: String? = null
+    ) : AiMsg()
     data class ToolResult(val callId: String, val name: String, val output: String) : AiMsg()
 }
 
@@ -279,7 +285,7 @@ private object AiHttp {
 }
 
 object AiApi {
-    class Turn(val text: String, val calls: List<ToolCall>)
+    class Turn(val text: String, val calls: List<ToolCall>, val thinking: String? = null, val thinkingRaw: String? = null)
 
     private fun headers(p: AiProvider, key: String): Map<String, String> =
         if (p.anthropic) mapOf("x-api-key" to key, "anthropic-version" to "2023-06-01")
@@ -298,7 +304,7 @@ object AiApi {
         p: AiProvider, key: String, model: String, system: String,
         msgs: List<AiMsg>, tools: List<ToolSpec>, webSearch: Boolean, effort: String = "low"
     ): Turn =
-        if (p.anthropic) chatAnthropic(p, key, model, system, msgs, tools, webSearch)
+        if (p.anthropic) chatAnthropic(p, key, model, system, msgs, tools, webSearch, effort)
         else chatOpenAi(p, key, model, system, msgs, tools, effort)
 
     private fun schema(t: ToolSpec): JSONObject {
@@ -374,21 +380,28 @@ object AiApi {
             }
             body.put("tools", ts)
         }
-        // Gemini 3.x: giảm thời gian suy nghĩ để trả lời nhanh hơn.
-        // Nếu nhà cung cấp từ chối tham số này thì gửi lại bình thường.
+        // Gemini: bật tóm tắt suy nghĩ (include_thoughts). Nếu bị từ chối thì thử cách cũ, rồi gửi không tham số.
         val json = if (p.id == "gemini") {
+            val level = if (effort == "high") "high" else "low"
+            val withThoughts = JSONObject(body.toString()).put("extra_body", JSONObject().put("google", JSONObject()
+                .put("thinking_config", JSONObject().put("thinking_level", level).put("include_thoughts", true))))
             try {
-                JSONObject(AiHttp.call("POST", "${p.baseUrl}/chat/completions", headers(p, key),
-                    JSONObject(body.toString()).put("reasoning_effort", effort).toString()))
+                JSONObject(AiHttp.call("POST", "${p.baseUrl}/chat/completions", headers(p, key), withThoughts.toString()))
             } catch (e: IllegalStateException) {
-                Log.w("AiApi", "Gemini từ chối reasoning_effort, thử lại: ${e.message}")
-                JSONObject(AiHttp.call("POST", "${p.baseUrl}/chat/completions", headers(p, key), body.toString()))
+                Log.w("AiApi", "Gemini không nhận thinking_config, thử cách khác: ${e.message}")
+                try {
+                    JSONObject(AiHttp.call("POST", "${p.baseUrl}/chat/completions", headers(p, key),
+                        JSONObject(body.toString()).put("reasoning_effort", effort).toString()))
+                } catch (e2: IllegalStateException) {
+                    Log.w("AiApi", "Gemini không nhận reasoning_effort, gửi bình thường: ${e2.message}")
+                    JSONObject(AiHttp.call("POST", "${p.baseUrl}/chat/completions", headers(p, key), body.toString()))
+                }
             }
         } else {
             JSONObject(AiHttp.call("POST", "${p.baseUrl}/chat/completions", headers(p, key), body.toString()))
         }
         val msg = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message")
-        val text = if (msg.isNull("content")) "" else msg.optString("content", "")
+        var text = if (msg.isNull("content")) "" else msg.optString("content", "")
         val calls = mutableListOf<ToolCall>()
         msg.optJSONArray("tool_calls")?.let { tc ->
             for (i in 0 until tc.length()) {
@@ -397,12 +410,19 @@ object AiApi {
                 calls += ToolCall(item.getString("id"), f.getString("name"), parseArgs(f.optString("arguments", "{}")), item)
             }
         }
-        return Turn(text, calls)
+        // DeepSeek: reasoning_content. Gemini: phần suy nghĩ nằm trong <thought>…</thought>.
+        val parts = mutableListOf<String>()
+        msg.optString("reasoning_content", "").takeIf { it.isNotBlank() }?.let { parts += it }
+        val thoughtRe = Regex("<thought>([\\s\\S]*?)</thought>")
+        thoughtRe.findAll(text).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.forEach { parts += it }
+        if (thoughtRe.containsMatchIn(text)) text = thoughtRe.replace(text, "").trim()
+        val thinking = parts.joinToString("\n\n").ifBlank { null }
+        return Turn(text, calls, thinking)
     }
 
     private fun chatAnthropic(
         p: AiProvider, key: String, model: String, system: String,
-        msgs: List<AiMsg>, tools: List<ToolSpec>, webSearch: Boolean
+        msgs: List<AiMsg>, tools: List<ToolSpec>, webSearch: Boolean, effort: String = "low"
     ): Turn {
         val arr = JSONArray()
         var i = 0
@@ -414,6 +434,12 @@ object AiApi {
                 }
                 is AiMsg.Assistant -> {
                     val content = JSONArray()
+                    // Claude yêu cầu gửi lại khối suy nghĩ (kèm chữ ký) ở đầu tin nhắn
+                    if (!m.thinkingRaw.isNullOrBlank()) {
+                        runCatching { JSONArray(m.thinkingRaw) }.getOrNull()?.let { raw ->
+                            for (x in 0 until raw.length()) content.put(raw.getJSONObject(x))
+                        }
+                    }
                     if (m.text.isNotBlank()) content.put(JSONObject().put("type", "text").put("text", m.text))
                     m.calls.forEach { c ->
                         content.put(JSONObject().put("type", "tool_use").put("id", c.id).put("name", c.name).put("input", c.args))
@@ -433,8 +459,10 @@ object AiApi {
                 }
             }
         }
-        val body = JSONObject().put("model", model).put("max_tokens", 4096)
+        val deep = effort == "high"
+        val body = JSONObject().put("model", model).put("max_tokens", if (deep) 8192 else 4096)
             .put("system", system).put("messages", arr)
+        if (deep) body.put("thinking", JSONObject().put("type", "enabled").put("budget_tokens", 4096))
         val ts = JSONArray()
         if (webSearch) {
             // Công cụ tìm kiếm web có sẵn của Anthropic (do máy chủ Anthropic thực hiện)
@@ -448,14 +476,25 @@ object AiApi {
         val content = json.getJSONArray("content")
         val text = StringBuilder()
         val calls = mutableListOf<ToolCall>()
+        val think = StringBuilder()
+        val rawThink = JSONArray()
         for (k in 0 until content.length()) {
             val b = content.getJSONObject(k)
             when (b.optString("type")) {
                 "text" -> text.append(b.optString("text"))
                 "tool_use" -> calls += ToolCall(b.getString("id"), b.getString("name"), b.optJSONObject("input") ?: JSONObject())
+                "thinking" -> {
+                    think.append(b.optString("thinking"))
+                    rawThink.put(b)
+                }
+                "redacted_thinking" -> rawThink.put(b)
             }
         }
-        return Turn(text.toString(), calls)
+        return Turn(
+            text.toString(), calls,
+            think.toString().ifBlank { null },
+            if (rawThink.length() > 0) rawThink.toString() else null
+        )
     }
 }
 
@@ -806,7 +845,7 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
                     logStep("Bước ${step + 1}: suy nghĩ")
                     val turn = AiApi.chat(p, key, model, system(), recentHistory(), AiTools.specs, webSearch && p.anthropic,
                         if (deep) "high" else "low")
-                    add(AiMsg.Assistant(turn.text, turn.calls))
+                    add(AiMsg.Assistant(turn.text, turn.calls, turn.thinking, turn.thinkingRaw))
                     if (turn.calls.isEmpty()) return@withContext
                     for (c in turn.calls) {
                         setStatus(statusFor(c.name))
@@ -847,7 +886,7 @@ private fun aiMsgToJson(m: AiMsg): JSONObject = when (m) {
                 .put("text", a.text ?: JSONObject.NULL))
         }
     })
-    is AiMsg.Assistant -> JSONObject().put("t", "a").put("text", m.text).put("calls", JSONArray().apply {
+    is AiMsg.Assistant -> JSONObject().put("t", "a").put("text", m.text).put("th", m.thinking ?: JSONObject.NULL).put("tr", m.thinkingRaw ?: JSONObject.NULL).put("calls", JSONArray().apply {
         m.calls.forEach { c ->
             // Giữ nguyên object gốc (có thought_signature của Gemini)
             put(JSONObject().put("id", c.id).put("name", c.name).put("args", c.args.toString())
@@ -875,7 +914,7 @@ private fun aiMsgFromJson(o: JSONObject): AiMsg = when (o.optString("t")) {
             val raw = c.strOrNull("raw")?.let { try { JSONObject(it) } catch (_: Exception) { null } }
             ToolCall(c.optString("id"), c.optString("name"), args, raw)
         }
-        AiMsg.Assistant(o.optString("text"), calls)
+        AiMsg.Assistant(o.optString("text"), calls, o.strOrNull("th"), o.strOrNull("tr"))
     }
     else -> AiMsg.ToolResult(o.optString("id"), o.optString("name"), o.optString("output"))
 }
@@ -1050,7 +1089,17 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(session.msgs) { m ->
-                        AiBubble(m, typing = m === session.lastTyped, onTyped = { session.lastTyped = null })
+                        AiBubble(
+                            m,
+                            typing = m === session.lastTyped,
+                            onTyped = { session.lastTyped = null },
+                            onTick = {
+                                scope.launch {
+                                    val last = listState.layoutInfo.totalItemsCount - 1
+                                    if (last >= 0) listState.scrollToItem(last, 100_000)
+                                }
+                            }
+                        )
                     }
                     if (session.busy) {
                         item {
@@ -1392,7 +1441,13 @@ private fun splitCode(text: String): List<Pair<Boolean, String>> {
 }
 
 @Composable
-private fun AssistantContent(text: String, typing: Boolean = false, onTyped: () -> Unit = {}) {
+private fun AssistantContent(
+    text: String,
+    typing: Boolean = false,
+    onTyped: () -> Unit = {},
+    thinking: String? = null,
+    onTick: () -> Unit = {}
+) {
     val ctx = LocalContext.current
     // Gõ từng đoạn ngắn, cách ~28 ms: nhẹ, không làm chậm máy
     var shown by remember(text) { mutableIntStateOf(if (typing) 0 else text.length) }
@@ -1404,7 +1459,29 @@ private fun AssistantContent(text: String, typing: Boolean = false, onTyped: () 
         if (typing) onTyped()
     }
     val visible = text.take(shown)
+    // Mỗi lần chữ hiện thêm thì cuộn xuống cuối để thấy nội dung đang gõ
+    LaunchedEffect(shown) { if (typing) onTick() }
+    var thinkOpen by remember { mutableStateOf(false) }
     Column(Modifier.padding(12.dp)) {
+        if (!thinking.isNullOrBlank()) {
+            Row(
+                Modifier.fillMaxWidth().clickable { thinkOpen = !thinkOpen }.padding(bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Suy nghĩ", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                Icon(
+                    if (thinkOpen) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Xem suy nghĩ"
+                )
+            }
+            if (thinkOpen) {
+                SelectionContainer {
+                    Text(thinking, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
         splitCode(visible).forEach { (isCode, part) ->
             if (isCode) {
                 Column(
@@ -1435,7 +1512,7 @@ private fun AssistantContent(text: String, typing: Boolean = false, onTyped: () 
 }
 
 @Composable
-private fun AiBubble(m: AiMsg, typing: Boolean = false, onTyped: () -> Unit = {}) {
+private fun AiBubble(m: AiMsg, typing: Boolean = false, onTyped: () -> Unit = {}, onTick: () -> Unit = {}) {
     val isUser = m is AiMsg.User
     val text = when (m) {
         is AiMsg.User -> buildString {
@@ -1471,7 +1548,7 @@ private fun AiBubble(m: AiMsg, typing: Boolean = false, onTyped: () -> Unit = {}
         }
         Surface(shape = RoundedCornerShape(16.dp), color = color) {
             if (m is AiMsg.Assistant) {
-                AssistantContent(text, typing, onTyped)
+                AssistantContent(text, typing, onTyped, (m as? AiMsg.Assistant)?.thinking, onTick)
             } else {
                 Text(AnnotatedString(text), modifier = Modifier.padding(12.dp))
             }
