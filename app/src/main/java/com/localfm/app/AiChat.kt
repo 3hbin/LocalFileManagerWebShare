@@ -47,6 +47,10 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.runtime.mutableIntStateOf
+import kotlinx.coroutines.delay
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -643,6 +647,10 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
     val msgs = mutableStateListOf<AiMsg>()
     var busy by mutableStateOf(false)
     var status by mutableStateOf("")
+    /** Các bước AI đã làm trong lượt trả lời hiện tại (xem khi bấm ▼). */
+    val steps = mutableStateListOf<String>()
+    /** Tin nhắn AI vừa trả lời, dùng cho hiệu ứng gõ chữ. */
+    var lastTyped by mutableStateOf<AiMsg?>(null)
     var pending by mutableStateOf<Pending?>(null)
     private val history = ArrayList<AiMsg>()
 
@@ -708,6 +716,10 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
         }
     }
 
+    private suspend fun logStep(s: String) {
+        withContext(Dispatchers.Main) { steps += s }
+    }
+
     private suspend fun setStatus(s: String) {
         withContext(Dispatchers.Main) { status = s }
     }
@@ -722,7 +734,10 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
         history += m
         saveToStore()
         if (logOn) ChatLog.append(sessionId, logProvider, logModel, m)
-        withContext(Dispatchers.Main) { msgs += m }
+        withContext(Dispatchers.Main) {
+            msgs += m
+            if (m is AiMsg.Assistant && m.calls.isEmpty()) lastTyped = m
+        }
     }
 
     private suspend fun confirm(title: String, detail: String): Boolean {
@@ -765,6 +780,7 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
         logProvider = p.id
         logModel = model
         busy = true
+        steps.clear()
         try {
             withContext(Dispatchers.IO) {
                 var webCtx: String? = null
@@ -776,6 +792,7 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
                 if (webSearch && !p.anthropic) {
                     val q = text.ifBlank { attachments.joinToString(" ") { it.name } }
                     setStatus("Run Command…")
+                    logStep("Tìm web: ${q.take(60)}")
                     val hits = WebSearch.search(searchKey, q)
                     webCtx = if (hits.isEmpty()) "(Không tìm thấy kết quả nào)" else WebSearch.format(hits)
                     webLabel = if (hits.isEmpty()) "🌐 Tìm web: Tavily, không có kết quả"
@@ -786,13 +803,16 @@ class AiSession(private val root: File, private val onChanged: () -> Unit, priva
                     // Claude dùng công cụ web gốc; các mô hình khác dùng kết quả Tavily ở trên
                     if (AiCancel.cancelled) break
                     setStatus("Đang suy nghĩ…")
+                    logStep("Bước ${step + 1}: suy nghĩ")
                     val turn = AiApi.chat(p, key, model, system(), recentHistory(), AiTools.specs, webSearch && p.anthropic,
                         if (deep) "high" else "low")
                     add(AiMsg.Assistant(turn.text, turn.calls))
                     if (turn.calls.isEmpty()) return@withContext
                     for (c in turn.calls) {
                         setStatus(statusFor(c.name))
+                        logStep("${statusFor(c.name)}: ${c.args.optString("path", c.name)}")
                         val out = AiTools.execute(c, root) { title, detail -> confirm(title, detail) }
+                        logStep("  → ${out.text.take(120)}")
                         if (out.changed) withContext(Dispatchers.Main) { onChanged() }
                         add(AiMsg.ToolResult(c.id, c.name, out.text))
                     }
@@ -904,6 +924,7 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
     var showSettings by remember { mutableStateOf(false) }
     var showPlus by remember { mutableStateOf(false) }
     var deepThink by remember { mutableStateOf(false) }
+    var showSteps by remember { mutableStateOf(false) }
     var chatMenu by remember { mutableStateOf(false) }
     var showOldChats by remember { mutableStateOf(false) }
     var oldChats by remember { mutableStateOf<List<Pair<String, Long>>>(emptyList()) }
@@ -1028,13 +1049,41 @@ fun AiChatDialog(root: File, onChanged: () -> Unit, onClose: () -> Unit) {
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(session.msgs) { m -> AiBubble(m) }
+                    items(session.msgs) { m ->
+                        AiBubble(m, typing = m === session.lastTyped, onTyped = { session.lastTyped = null })
+                    }
                     if (session.busy) {
                         item {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                ExpressiveCircularProgress(modifier = Modifier.size(24.dp))
-                                Text(session.status.ifBlank { "Đang suy nghĩ…" }, modifier = Modifier.padding(start = 8.dp),
-                                    style = MaterialTheme.typography.bodySmall)
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ExpressiveCircularProgress(modifier = Modifier.size(24.dp))
+                                    Text(session.status.ifBlank { "Đang suy nghĩ…" },
+                                        modifier = Modifier.padding(start = 8.dp).weight(1f),
+                                        style = MaterialTheme.typography.bodySmall)
+                                    IconButton(onClick = { showSteps = !showSteps }) {
+                                        Icon(
+                                            if (showSteps) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                            contentDescription = "Xem các bước"
+                                        )
+                                    }
+                                }
+                                if (showSteps) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                                    ) {
+                                        Column(Modifier.padding(10.dp)) {
+                                            if (session.steps.isEmpty()) {
+                                                Text("Chưa có bước nào.", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                            session.steps.forEach { line ->
+                                                Text(line, style = MaterialTheme.typography.bodySmall,
+                                                    fontFamily = FontFamily.Monospace)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1343,10 +1392,20 @@ private fun splitCode(text: String): List<Pair<Boolean, String>> {
 }
 
 @Composable
-private fun AssistantContent(text: String) {
+private fun AssistantContent(text: String, typing: Boolean = false, onTyped: () -> Unit = {}) {
     val ctx = LocalContext.current
+    // Gõ từng đoạn ngắn, cách ~28 ms: nhẹ, không làm chậm máy
+    var shown by remember(text) { mutableIntStateOf(if (typing) 0 else text.length) }
+    LaunchedEffect(text) {
+        while (shown < text.length) {
+            delay(28)
+            shown = minOf(text.length, shown + 5)
+        }
+        if (typing) onTyped()
+    }
+    val visible = text.take(shown)
     Column(Modifier.padding(12.dp)) {
-        splitCode(text).forEach { (isCode, part) ->
+        splitCode(visible).forEach { (isCode, part) ->
             if (isCode) {
                 Column(
                     Modifier.fillMaxWidth().padding(vertical = 4.dp)
@@ -1376,7 +1435,7 @@ private fun AssistantContent(text: String) {
 }
 
 @Composable
-private fun AiBubble(m: AiMsg) {
+private fun AiBubble(m: AiMsg, typing: Boolean = false, onTyped: () -> Unit = {}) {
     val isUser = m is AiMsg.User
     val text = when (m) {
         is AiMsg.User -> buildString {
@@ -1412,7 +1471,7 @@ private fun AiBubble(m: AiMsg) {
         }
         Surface(shape = RoundedCornerShape(16.dp), color = color) {
             if (m is AiMsg.Assistant) {
-                AssistantContent(text)
+                AssistantContent(text, typing, onTyped)
             } else {
                 Text(AnnotatedString(text), modifier = Modifier.padding(12.dp))
             }
